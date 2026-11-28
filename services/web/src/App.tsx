@@ -1,23 +1,16 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Avatar,
   Badge,
   Button,
   Card,
-  CardFooter,
-  CardHeader,
-  CardPreview,
   Field,
   Input,
   MessageBar,
   MessageBarBody,
   Skeleton,
   SkeletonItem,
-  Tab,
-  TabList,
   Textarea,
-  Toolbar,
-  ToolbarButton,
 } from '@fluentui/react-components'
 import {
   AlertRegular,
@@ -26,19 +19,25 @@ import {
   CalendarRegular,
   ChatRegular,
   CheckmarkCircleRegular,
+  ClockRegular,
   DismissRegular,
   FoodRegular,
   HatGraduationRegular,
   HomeRegular,
+  LocationRegular,
   MailRegular,
   PeopleRegular,
   SearchRegular,
+  SettingsRegular,
   ShoppingBagRegular,
-  SignOutRegular,
+  StarFilled,
+  WalletCreditCardRegular,
 } from '@fluentui/react-icons'
 import QRCode from 'qrcode'
 import { LiveCampusWidget } from './LiveCampusWidget'
 import { api } from './api'
+import { AppHeader } from './components/AppHeader'
+import { LocationModal } from './components/LocationModal'
 import { MarketplaceView } from './components/MarketplaceView'
 import { RoomsView } from './components/RoomsView'
 import {
@@ -49,6 +48,7 @@ import {
   ProfilePage,
   SavedListingsPage,
 } from './components/StudentPages'
+import { LocationProvider, useLocationContext } from './context/LocationContext'
 import type {
   Conversation,
   Hostel,
@@ -56,6 +56,9 @@ import type {
   LivingCombination,
   Meal,
   NotificationItem,
+  PaymentRecord,
+  ProductOrder,
+  RoomBooking,
   Roommate,
   User,
 } from './types/entities'
@@ -83,27 +86,48 @@ import {
 import './App.css'
 
 const routes = [
-  { path: '/', label: 'Dashboard', icon: <HomeRegular /> },
-  { path: '/hostels', label: 'Find Rooms', icon: <BuildingRegular /> },
-  { path: '/roommates', label: 'Find Roommates', icon: <PeopleRegular /> },
-  { path: '/mess', label: 'Find Mess', icon: <FoodRegular /> },
-  { path: '/marketplace', label: 'Marketplace', icon: <ShoppingBagRegular /> },
-  { path: '/bookings', label: 'My Bookings', icon: <CalendarRegular /> },
-  { path: '/saved', label: 'Saved Listings', icon: <BookmarkRegular /> },
-  { path: '/payments', label: 'Payments', icon: <ChatRegular /> },
-  { path: '/owner', label: 'Owner Dashboard', icon: <BuildingRegular /> },
-  { path: '/admin', label: 'Admin Console', icon: <BuildingRegular /> },
-  { path: '/profile', label: 'Profile', icon: <PeopleRegular /> },
-  { path: '/settings', label: 'Settings', icon: <SearchRegular /> },
-  { path: '/messages', label: 'Messages', icon: <MailRegular /> },
-  { path: '/ai', label: 'AI Assistant', icon: <ChatRegular /> },
+  { path: '/', label: 'Dashboard', section: 'Discover', icon: <HomeRegular /> },
+  { path: '/mess', label: 'Mess Menu', section: 'Discover', icon: <FoodRegular /> },
+  { path: '/hostels', label: 'Find Rooms', section: 'Discover', icon: <BuildingRegular /> },
+  { path: '/roommates', label: 'Find Roommates', section: 'Discover', icon: <PeopleRegular /> },
+  { path: '/marketplace', label: 'Marketplace', section: 'Discover', icon: <ShoppingBagRegular /> },
+  { path: '/bookings', label: 'My Bookings', section: 'My Living', icon: <CalendarRegular /> },
+  { path: '/saved', label: 'Saved Listings', section: 'My Living', icon: <BookmarkRegular /> },
+  { path: '/payments', label: 'Payments', section: 'My Living', icon: <WalletCreditCardRegular /> },
+  { path: '/owner', label: 'Owner Dashboard', section: 'Workspace', icon: <BuildingRegular /> },
+  { path: '/admin', label: 'Admin Console', section: 'Workspace', icon: <BuildingRegular /> },
+  { path: '/profile', label: 'Profile', section: 'Account', icon: <PeopleRegular /> },
+  { path: '/settings', label: 'Settings', section: 'Account', icon: <SettingsRegular /> },
+  { path: '/messages', label: 'Messages', section: 'Account', icon: <MailRegular /> },
+  { path: '/ai', label: 'AI Assistant', section: 'Account', icon: <ChatRegular /> },
 ]
+
+const MEAL_STOCK_IMAGES: Record<string, string> = {
+  breakfast: 'https://images.unsplash.com/photo-1589301760014-d929f3979dbc?w=900',
+  lunch: 'https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=900',
+  dinner: 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=900',
+}
+
+function resolveMealImage(meal: Meal): string {
+  const title = (meal.name ?? meal.meal ?? '').toLowerCase()
+  const isDefaultGeneric =
+    !meal.image ||
+    meal.image === 'https://images.unsplash.com/photo-1547592180-85f173990554?w=900' ||
+    meal.image.includes('photo-1547592180')
+  if (isDefaultGeneric) {
+    if (title.includes('breakfast')) return MEAL_STOCK_IMAGES.breakfast
+    if (title.includes('lunch')) return MEAL_STOCK_IMAGES.lunch
+    if (title.includes('dinner')) return MEAL_STOCK_IMAGES.dinner
+  }
+  return resolveImageUrl(meal.image, FALLBACK_MEAL_IMAGE)
+}
 
 function usePath(): [string, (path: string) => void] {
   const [path, setPath] = useState(window.location.pathname)
   const navigate = useCallback((next: string) => {
     window.history.pushState({}, '', next)
     setPath(next)
+    window.scrollTo({ top: 0, behavior: 'auto' })
   }, [])
   useEffect(() => {
     const pop = () => setPath(window.location.pathname)
@@ -154,12 +178,23 @@ function ErrorState({ retry }: { retry: () => void }) {
 }
 
 function App() {
+  return (
+    <LocationProvider>
+      <AppShell />
+    </LocationProvider>
+  )
+}
+
+function AppShell() {
   const [path, navigate] = usePath()
   const [user, setUser] = useState<User | null>(null)
   const [authView, setAuthView] = useState<'app' | 'login' | 'create'>('app')
   const [notifications, setNotifications] = useState<NotificationItem[]>([])
   const [unreadCount, setUnreadCount] = useState(0)
   const [notifOpen, setNotifOpen] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [selectedMealForBooking, setSelectedMealForBooking] = useState<Meal | null>(null)
+  const { location, openModal } = useLocationContext()
 
   const refreshNotifications = useCallback(() => {
     void api
@@ -225,113 +260,98 @@ function App() {
     if (route.path === '/admin') return user?.role === 'admin'
     return true
   })
+  const sidebarSections = ['Discover', 'My Living', 'Workspace', 'Account']
+    .map((section) => ({
+      section,
+      items: visibleRoutes.filter((route) => route.section === section),
+    }))
+    .filter((group) => group.items.length > 0)
+
+  const handleNavigate = (targetPath: string) => {
+    navigate(targetPath)
+    setMobileNavOpen(false)
+    setNotifOpen(false)
+  }
+
+  const handleBookMealFromDashboard = (meal: Meal) => {
+    setSelectedMealForBooking(meal)
+    handleNavigate('/mess')
+  }
 
   return (
     <div className="app-shell">
-      <header className="app-header">
-        <button className="brand" onClick={() => navigate('/')}>
-          <span className="brand-mark">
-            <HatGraduationRegular />
-          </span>
-          <span>StudentHub</span>
-        </button>
-        <Toolbar>
-          <div className="notif-wrapper">
-            <ToolbarButton
-              aria-label="Notifications"
-              icon={<AlertRegular />}
-              onClick={() => {
-                setNotifOpen((o) => !o)
-                refreshNotifications()
-              }}
-            />
-            {unreadCount > 0 && <span className="notif-dot">{unreadCount}</span>}
-            {notifOpen && (
-              <Card className="notif-popover">
-                <div className="section-heading">
-                  <strong>Notifications</strong>
-                  <Button
-                    size="small"
-                    appearance="subtle"
-                    onClick={() => void api.markAllNotificationsRead().then(refreshNotifications)}
-                  >
-                    Mark all read
-                  </Button>
-                </div>
-                {notifications.length === 0 ? (
-                  <p className="eyebrow">No notifications yet.</p>
-                ) : (
-                  <div className="notif-list">
-                    {notifications.slice(0, 8).map((n) => (
-                      <button
-                        type="button"
-                        key={n.id}
-                        className={`notif-item ${n.isRead ? 'read' : 'unread'}`}
-                        onClick={() => {
-                          void api.markNotificationRead(n.id).then(refreshNotifications)
-                          if (n.link) navigate(n.link)
-                          setNotifOpen(false)
-                        }}
-                      >
-                        <strong>{n.title}</strong>
-                        <span>{n.message}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </Card>
-            )}
-          </div>
-          <ToolbarButton aria-label="Messages" icon={<ChatRegular />} onClick={() => navigate('/messages')} />
-          <Avatar
-            name={user?.name ?? 'Student'}
-            initials={
-              user?.name
-                ?.split(' ')
-                .map((part) => part[0])
-                .join('')
-                .slice(0, 2)
-                .toUpperCase() ?? 'ST'
-            }
-          />
-          <div className="user-identity">
-            <span className="user-name">{user?.name ?? 'Student'}</span>
-            {user && user.role !== 'student' && (
-              <Badge appearance="tint" color="informative">
-                {user.role === 'hostel_owner'
-                  ? 'Room owner'
-                  : user.role === 'mess_owner'
-                    ? 'Mess owner'
-                    : user.role === 'admin'
-                      ? 'Admin'
-                      : 'Seller'}
-              </Badge>
-            )}
-          </div>
-          <ToolbarButton
-            aria-label="Sign out"
-            icon={<SignOutRegular />}
-            onClick={async () => {
-              await api.logout()
-              setUser(null)
-              setAuthView('login')
-            }}
-          />
-        </Toolbar>
-      </header>
+      <AppHeader
+        path={path}
+        user={user}
+        notifications={notifications}
+        unreadCount={unreadCount}
+        notifOpen={notifOpen}
+        mobileNavOpen={mobileNavOpen}
+        onToggleMobileNav={() => setMobileNavOpen((open) => !open)}
+        onNavigate={handleNavigate}
+        onToggleNotif={() => {
+          setNotifOpen((o) => !o)
+          refreshNotifications()
+        }}
+        onMarkAllRead={() => void api.markAllNotificationsRead().then(refreshNotifications)}
+        onMarkRead={(id, link) => {
+          void api.markNotificationRead(id).then(refreshNotifications)
+          if (link) handleNavigate(link)
+          setNotifOpen(false)
+        }}
+        onSignOut={async () => {
+          await api.logout()
+          setUser(null)
+          setAuthView('login')
+        }}
+      />
 
+      <LocationModal />
       <ThankYouToast />
 
       <div className="app-body">
-        <aside className="sidebar">
-          <div className="sidebar-label">Student services</div>
-          <TabList vertical selectedValue={path} onTabSelect={(_, data) => navigate(String(data.value))}>
-            {visibleRoutes.map((route) => (
-              <Tab key={route.path} value={route.path} icon={route.icon}>
-                {route.label}
-              </Tab>
+        {mobileNavOpen && <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} aria-hidden="true" />}
+        <aside className={`sidebar ${mobileNavOpen ? 'sidebar--open' : ''}`} aria-label="Main navigation">
+          <div className="sidebar-drawer-header">
+            <span>Navigation</span>
+            <Button appearance="subtle" icon={<DismissRegular />} aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />
+          </div>
+
+          <button type="button" className="sidebar-location-card" onClick={() => { setMobileNavOpen(false); openModal() }}>
+            <span className="sidebar-location-card__icon">
+              <LocationRegular />
+            </span>
+            <span className="sidebar-location-card__copy">
+              <small>Deliver to</small>
+              <strong>{location.label}</strong>
+            </span>
+            <span className="sidebar-location-card__cta">Change</span>
+          </button>
+
+          <nav className="sidebar-nav">
+            {sidebarSections.map((group) => (
+              <div className="sidebar-section" key={group.section}>
+                <div className="sidebar-label">{group.section}</div>
+                <div className="sidebar-items">
+                  {group.items.map((route) => {
+                    const active = path === route.path
+                    return (
+                      <button
+                        type="button"
+                        key={route.path}
+                        className={`sidebar-item ${active ? 'sidebar-item--active' : ''}`}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => handleNavigate(route.path)}
+                      >
+                        <span className="sidebar-item__icon">{route.icon}</span>
+                        <span>{route.label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
             ))}
-          </TabList>
+          </nav>
         </aside>
 
         <main className="main-content">
@@ -339,39 +359,57 @@ function App() {
             <>
               <LiveCampusWidget />
               <StudentFeatureMarquee />
-              <Dashboard navigate={navigate} user={user} />
+              <Dashboard
+                navigate={handleNavigate}
+                user={user}
+                notifications={notifications}
+                unreadCount={unreadCount}
+                onBookMeal={handleBookMealFromDashboard}
+              />
             </>
           )}
           {path === '/hostels' && <RoomsView user={user} />}
           {path === '/roommates' && <RoommatesPage />}
-          {path === '/mess' && <MessPage user={user} />}
+          {path === '/mess' && (
+            <MessPage
+              user={user}
+              preselectedMeal={selectedMealForBooking}
+              onClearPreselected={() => setSelectedMealForBooking(null)}
+            />
+          )}
           {path === '/marketplace' && <MarketplaceView user={user} />}
-          {path === '/bookings' && <BookingsPage user={user} navigate={navigate} />}
-          {path === '/saved' && <SavedListingsPage navigate={navigate} />}
-          {path === '/payments' && <PaymentsPage navigate={navigate} />}
-          {path === '/owner' && <OwnerDashboard user={user} navigate={navigate} />}
+          {path === '/bookings' && <BookingsPage user={user} navigate={handleNavigate} />}
+          {path === '/saved' && <SavedListingsPage navigate={handleNavigate} />}
+          {path === '/payments' && <PaymentsPage navigate={handleNavigate} />}
+          {path === '/owner' && <OwnerDashboard user={user} navigate={handleNavigate} />}
           {path === '/admin' && <AdminDashboard user={user} />}
           {path === '/profile' && <ProfilePage user={user} onUpdated={setUser} />}
-          {path === '/settings' && <UtilityPage key="settings" title="Settings" eyebrow="Campus, privacy and notifications" navigate={navigate} />}
-          {path === '/ai' && <UtilityPage key="ai" title="StudentHub AI" eyebrow="Ask, compare and decide" navigate={navigate} />}
+          {path === '/settings' && <UtilityPage key="settings" title="Settings" eyebrow="Location, campus & notification preferences" navigate={handleNavigate} />}
+          {path === '/ai' && <UtilityPage key="ai" title="StudentHub AI" eyebrow="Ask, compare and decide" navigate={handleNavigate} />}
           {path === '/messages' && <MessagesPage />}
         </main>
       </div>
 
-      <StudentSafetyFooter navigate={navigate} />
+      <StudentSafetyFooter navigate={handleNavigate} />
       <AIChatWidget />
     </div>
   )
 }
 
 function StudentFeatureMarquee() {
-  const features = ['Zero-broker living', 'Verified student community', 'Roommate compatibility', 'Mess comparisons', 'Campus essentials', 'Safety resources', 'Owner-managed listings']
+  const highlights = [
+    'Verified student accommodation',
+    'Zero brokerage fees',
+    'Fresh daily mess plans',
+    'Direct owner & seller orders',
+    'Real-time booking & payment tracking',
+  ]
   return (
-    <section className="student-marquee" aria-label="StudentHub features">
+    <section className="student-marquee" aria-label="StudentHub platform standards">
       <div className="student-marquee__track">
-        {[...features, ...features].map((feature, index) => (
-          <span key={`${feature}-${index}`}>
-            <b>0{(index % features.length) + 1}</b>
+        {highlights.map((feature, index) => (
+          <span key={feature}>
+            <b>0{index + 1}</b>
             {feature}
           </span>
         ))}
@@ -382,10 +420,10 @@ function StudentFeatureMarquee() {
 
 function HowItWorks() {
   const steps = [
-    { number: '01', title: 'Discover', text: 'Search rooms, mess services and student listings by location, budget and facilities.' },
-    { number: '02', title: 'Compare', text: 'Review monthly costs, preferences, amenities and the details that matter to you.' },
-    { number: '03', title: 'Book & Buy', text: 'Check real-time room availability, add essentials to cart, and checkout securely.' },
-    { number: '04', title: 'Track live', text: 'Follow booking approvals, order fulfillment, and verified payments from one dashboard.' },
+    { number: '01', title: 'Set Location & Discover', text: 'Pick your city, area, or campus and explore verified rooms, mess menus, and essentials.' },
+    { number: '02', title: 'Compare Options', text: 'Review monthly rents, meal timings, roommate compatibility, and facilities side by side.' },
+    { number: '03', title: 'Book & Checkout', text: 'Check real-time room availability, book mess plans, and pay securely with Razorpay or UPI.' },
+    { number: '04', title: 'Track Live', text: 'Follow booking approvals, meal renewals, and marketplace deliveries from one dashboard.' },
   ]
   return (
     <section className="how-it-works">
@@ -409,7 +447,14 @@ function HowItWorks() {
 
 function UtilityPage({ title, eyebrow, navigate }: { title: string; eyebrow: string; navigate: (path: string) => void }) {
   const isAI = title === 'StudentHub AI'
-  const [selectedCampus, setSelectedCampus] = useState(() => localStorage.getItem('studenthub.campus') || 'AITD Kanpur, Uttar Pradesh')
+  const { location, openModal, selectLocation } = useLocationContext()
+  const [selectedCampus, setSelectedCampus] = useState(location.label)
+  const [locationError, setLocationError] = useState('')
+
+  useEffect(() => {
+    setSelectedCampus(location.label)
+  }, [location.label])
+
   return (
     <>
       <PageHeader title={title} eyebrow={eyebrow} />
@@ -430,17 +475,37 @@ function UtilityPage({ title, eyebrow, navigate }: { title: string; eyebrow: str
             </>
           ) : (
             <>
-              <h2>Campus &amp; notification preferences</h2>
-              <p>Choose your default campus for location-aware room and marketplace discovery.</p>
-              <Field label="Default Campus">
-                <Input value={selectedCampus} onChange={(_, d) => setSelectedCampus(d.value)} />
+              <h2>Location &amp; campus preferences</h2>
+              <p>Your active location stays synced across the navigation bar, room discovery, and delivery forms.</p>
+              <div className="settings-location-preview">
+                <div>
+                  <small>Active Location</small>
+                  <strong>{location.label}</strong>
+                  <span>{location.subtitle}</span>
+                </div>
+                <Button appearance="secondary" icon={<LocationRegular />} onClick={openModal}>
+                  Open Location Picker
+                </Button>
+              </div>
+              <Field
+                label="Quick update city, area, or campus"
+                validationState={locationError ? 'error' : 'none'}
+                validationMessage={locationError || undefined}
+              >
+                <Input
+                  value={selectedCampus}
+                  onChange={(_, d) => {
+                    setSelectedCampus(d.value)
+                    if (locationError) setLocationError('')
+                  }}
+                />
               </Field>
               <div className="header-actions-row">
                 <Button
                   appearance="primary"
                   onClick={() => {
-                    localStorage.setItem('studenthub.campus', selectedCampus)
-                    window.dispatchEvent(new CustomEvent('studenthub-thank', { detail: 'Campus preference saved.' }))
+                    const res = selectLocation({ label: selectedCampus, subtitle: 'Saved from Settings', source: 'search' }, { saveAddress: true })
+                    if (!res.ok) setLocationError(res.error ?? 'Please enter a valid location.')
                   }}
                 >
                   Save preference
@@ -473,15 +538,54 @@ function PageHeader({ title, eyebrow, action, onAction }: { title: string; eyebr
   )
 }
 
-function Dashboard({ navigate, user }: { navigate: (path: string) => void; user: User | null }) {
+function Dashboard({
+  navigate,
+  user,
+  notifications,
+  unreadCount,
+  onBookMeal,
+}: {
+  navigate: (path: string) => void
+  user: User | null
+  notifications: NotificationItem[]
+  unreadCount: number
+  onBookMeal: (meal: Meal) => void
+}) {
   const [now, setNow] = useState(() => new Date())
   const [hostels, setHostels] = useState<Hostel[]>([])
   const [roommates, setRoommates] = useState<Roommate[]>([])
   const [meals, setMeals] = useState<Meal[]>([])
   const [listings, setListings] = useState<Listing[]>([])
   const [combinations, setCombinations] = useState<LivingCombination[]>([])
-  const [monthlyBudget, setMonthlyBudget] = useState('')
+  const [payments, setPayments] = useState<PaymentRecord[]>([])
+  const [bookings, setBookings] = useState<RoomBooking[]>([])
+  const [orders, setOrders] = useState<ProductOrder[]>([])
+  const [monthlyBudget, setMonthlyBudget] = useState('15000')
   const [error, setError] = useState(false)
+  const { location, openModal } = useLocationContext()
+  const heroRef = useRef<HTMLElement | null>(null)
+  const [heroRevealed, setHeroRevealed] = useState(() => {
+    if (typeof window === 'undefined') return true
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return true
+    return typeof IntersectionObserver === 'undefined'
+  })
+
+  useEffect(() => {
+    if (heroRevealed) return
+    const node = heroRef.current
+    if (!node) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setHeroRevealed(true)
+          observer.disconnect()
+        }
+      },
+      { threshold: 0.12, rootMargin: '0px 0px -24px 0px' },
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [heroRevealed])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000)
@@ -490,20 +594,28 @@ function Dashboard({ navigate, user }: { navigate: (path: string) => void; user:
 
   const load = useCallback(() => {
     setError(false)
+    const demoBookings: RoomBooking[] = JSON.parse(localStorage.getItem('studenthub.demoBookings') ?? '[]')
     void Promise.allSettled([
       api.listHostels(),
       api.listRoommates(),
       api.getMessMenu(),
       api.listProducts(),
       api.getCombinations(monthlyBudget ? Number(monthlyBudget) : undefined),
+      api.listPayments(),
+      api.listMyRoomBookings(),
+      api.listOrders(),
     ]).then((results) => {
-      const [hostelResult, roommateResult, mealResult, listingResult, combinationResult] = results
+      const [hostelResult, roommateResult, mealResult, listingResult, combinationResult, paymentResult, bookingResult, orderResult] = results
       if (hostelResult.status === 'fulfilled') setHostels(hostelResult.value)
       if (roommateResult.status === 'fulfilled') setRoommates(roommateResult.value)
       if (mealResult.status === 'fulfilled') setMeals(mealResult.value)
       if (listingResult.status === 'fulfilled') setListings(listingResult.value)
       if (combinationResult.status === 'fulfilled') setCombinations(combinationResult.value.combinations)
-      if (results.every((result) => result.status === 'rejected')) setError(true)
+      if (paymentResult.status === 'fulfilled') setPayments(paymentResult.value)
+      if (bookingResult.status === 'fulfilled') setBookings([...demoBookings, ...bookingResult.value])
+      else setBookings(demoBookings)
+      if (orderResult.status === 'fulfilled') setOrders(orderResult.value)
+      if (results.slice(0, 5).every((result) => result.status === 'rejected')) setError(true)
     })
   }, [monthlyBudget])
 
@@ -516,6 +628,13 @@ function Dashboard({ navigate, user }: { navigate: (path: string) => void; user:
   const formattedDate = formatLocalDate(now)
   const formattedTime = formatLocalTime(now, false)
 
+  const totalPaid = payments
+    .filter((p) => p.status === 'paid' || p.status === 'completed')
+    .reduce((sum, p) => sum + p.amount, 0)
+  const pendingPaymentsCount = payments.filter((p) => p.status === 'pending' || p.status === 'created').length
+  const parsedBudget = Number(monthlyBudget) || 15000
+  const remainingBudget = Math.max(0, parsedBudget - totalPaid)
+
   if (error) {
     return (
       <>
@@ -527,50 +646,282 @@ function Dashboard({ navigate, user }: { navigate: (path: string) => void; user:
 
   return (
     <>
-      <section className="dashboard-hero">
+      {/* Hero Banner */}
+      <section
+        ref={heroRef}
+        className={`dashboard-hero dashboard-hero--scroll-reveal ${heroRevealed ? 'is-revealed' : ''}`}
+      >
         <div className="dashboard-hero__content">
-          <div className="eyebrow dashboard-hero__eyebrow">One platform for student living</div>
-          <h1>
-            <span className="hero-highlight">{greeting}</span>, {firstName}!
-          </h1>
-          <p>
-            Welcome back to StudentHub. Discover verified rooms, compatible roommates, campus mess plans, and essential supplies in one calm, transparent workspace.
-          </p>
-          <div className="dashboard-hero__actions">
-            <Button appearance="primary" size="large" icon={<SearchRegular />} onClick={() => navigate('/hostels')}>
-              Find a room
-            </Button>
-            <Button appearance="secondary" size="large" onClick={() => navigate('/marketplace')}>
-              Browse essentials
-            </Button>
+          <div className="dashboard-hero__meta hero-reveal-item hero-reveal-item--1">
+            <span className="eyebrow dashboard-hero__eyebrow">StudentHub Living &amp; Dining</span>
+            <span className="dashboard-hero__datetime">
+              <CalendarRegular /> {formattedDate} · {formattedTime}
+            </span>
           </div>
-          <div className="dashboard-hero__trust">
+          <h1 className="hero-reveal-item hero-reveal-item--2">
+            <span className="hero-highlight">{greeting}</span>, {firstName}
+          </h1>
+          <p className="hero-reveal-item hero-reveal-item--3">
+            Verified rooms, fresh daily mess menus, compatible roommates, and campus essentials around{' '}
+            <strong>{location.label}</strong> — with zero brokerage.
+          </p>
+
+          <div className="dashboard-hero__toolbar hero-reveal-item hero-reveal-item--4">
+            <button type="button" className="hero-location-pill" onClick={openModal}>
+              <span className="hero-location-pill__icon">
+                <LocationRegular />
+              </span>
+              <span>
+                <small>Deliver to</small>
+                <strong>{location.label}</strong>
+              </span>
+              <span className="hero-location-pill__change">Change Location</span>
+            </button>
+
+            <div className="dashboard-hero__actions">
+              <Button appearance="primary" size="large" icon={<FoodRegular />} onClick={() => navigate('/mess')}>
+                Explore Mess Menu
+              </Button>
+              <Button appearance="secondary" size="large" icon={<BuildingRegular />} onClick={() => navigate('/hostels')}>
+                Find Rooms
+              </Button>
+            </div>
+          </div>
+
+          <div className="dashboard-hero__trust hero-reveal-item hero-reveal-item--5">
             <span><strong>{hostels.filter((item) => item.verified).length}</strong> verified stays</span>
-            <span><strong>{listings.filter((item) => item.inStock).length}</strong> essentials ready</span>
-            <span><strong>0%</strong> brokerage fee</span>
+            <span><strong>{meals.length}</strong> daily meals</span>
+            <span><strong>{listings.filter((item) => item.inStock).length}</strong> essentials in stock</span>
           </div>
         </div>
-        <div className="dashboard-hero__visual">
+
+        <div className="dashboard-hero__visual hero-reveal-item hero-reveal-item--6">
           <img
             className="dashboard-hero__photo"
             src="https://images.unsplash.com/photo-1522708323590-d24dbb6b0267?w=1000"
             onError={handleImageError(FALLBACK_ROOM_IMAGE)}
-            alt="Campus living and student housing"
+            alt="Student accommodation and study-friendly living space"
           />
-          <div className="dashboard-hero__summary">
-            <span>Local date &amp; time</span>
-            <strong>{formattedTime}</strong>
-            <div>
-              <CalendarRegular /> {formattedDate}
-            </div>
-          </div>
-          <div className="dashboard-hero__floating-badge">
-            <Badge appearance="tint" color="success">Verified Campus Network</Badge>
-            <small>Rooms · Mess · Essentials</small>
+          <div className="dashboard-hero__visual-badge">
+            <Badge appearance="tint" color="success">Active Campus Hub</Badge>
+            <strong>{location.label}</strong>
           </div>
         </div>
       </section>
 
+      {/* Quick Actions Strip */}
+      <section className="quick-actions-strip" aria-label="Quick actions">
+        <button type="button" className="quick-action-tile" onClick={() => navigate('/mess')}>
+          <span className="quick-action-tile__icon"><FoodRegular /></span>
+          <div><strong>Today&apos;s Mess</strong><small>Breakfast, lunch &amp; dinner</small></div>
+        </button>
+        <button type="button" className="quick-action-tile" onClick={() => navigate('/hostels')}>
+          <span className="quick-action-tile__icon"><BuildingRegular /></span>
+          <div><strong>Find Rooms</strong><small>{hostels.length} verified stays</small></div>
+        </button>
+        <button type="button" className="quick-action-tile" onClick={() => navigate('/roommates')}>
+          <span className="quick-action-tile__icon"><PeopleRegular /></span>
+          <div><strong>Roommates</strong><small>{roommates.length} compatible matches</small></div>
+        </button>
+        <button type="button" className="quick-action-tile" onClick={() => navigate('/marketplace')}>
+          <span className="quick-action-tile__icon"><ShoppingBagRegular /></span>
+          <div><strong>Marketplace</strong><small>Books &amp; essentials</small></div>
+        </button>
+        <button type="button" className="quick-action-tile" onClick={() => navigate('/bookings')}>
+          <span className="quick-action-tile__icon"><CalendarRegular /></span>
+          <div><strong>My Bookings</strong><small>{bookings.length} room records</small></div>
+        </button>
+        <button type="button" className="quick-action-tile" onClick={() => navigate('/payments')}>
+          <span className="quick-action-tile__icon"><WalletCreditCardRegular /></span>
+          <div><strong>Payments</strong><small>{payments.length} transactions</small></div>
+        </button>
+      </section>
+
+      {/* Today's Meal Menu (Breakfast, Lunch, Dinner Food Cards) */}
+      <section className="dashboard-meals-section">
+        <div className="section-heading">
+          <div>
+            <span className="eyebrow">Fresh campus dining</span>
+            <h2>Today&apos;s Meal Menu</h2>
+          </div>
+          <Button appearance="secondary" onClick={() => navigate('/mess')}>
+            View Full Mess Menu
+          </Button>
+        </div>
+        {meals.length === 0 ? (
+          <Card className="empty-state">
+            <FoodRegular />
+            <h3>No meals published yet</h3>
+            <p>Check the Mess Dining page to refresh or subscribe to a monthly plan.</p>
+            <Button appearance="primary" onClick={() => navigate('/mess')}>Open Mess Menu</Button>
+          </Card>
+        ) : (
+          <div className="food-cards-grid">
+            {meals.slice(0, 6).map((meal) => {
+              const mealTitle = meal.name ?? meal.meal ?? 'Campus Meal'
+              const statusColor = meal.state === 'Serving' ? 'success' : meal.state === 'Upcoming' ? 'warning' : 'informative'
+              return (
+                <Card key={meal.id} className="food-card">
+                  <div className="food-card__media">
+                    <img
+                      src={resolveMealImage(meal)}
+                      onError={handleImageError(FALLBACK_MEAL_IMAGE)}
+                      alt={mealTitle}
+                    />
+                    <div className="food-card__badges">
+                      <Badge appearance="filled" color={statusColor}>
+                        {meal.state}
+                      </Badge>
+                      <span className="food-card__rating">
+                        <StarFilled /> {(meal.rating ?? 4.6).toFixed(1)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="food-card__body">
+                    <div className="food-card__time">
+                      <ClockRegular /> <span>{meal.time}</span>
+                    </div>
+                    <h3>{mealTitle}</h3>
+                    <p>{meal.menu}</p>
+                  </div>
+                  <div className="food-card__footer">
+                    <div className="food-card__price">
+                      <strong>₹{(meal.price ?? 80).toLocaleString('en-IN')}</strong>
+                      <small>per meal</small>
+                    </div>
+                    <Button appearance="primary" onClick={() => onBookMeal(meal)}>
+                      Book Now
+                    </Button>
+                  </div>
+                </Card>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Wallet Balance, Booking History, Notifications & Profile Overview */}
+      <section className="dashboard-bento-grid">
+        <Card className="bento-card bento-card--wallet">
+          <div className="bento-card__head">
+            <div>
+              <span className="eyebrow">Campus Wallet &amp; Budget</span>
+              <h3>₹{remainingBudget.toLocaleString('en-IN')}</h3>
+            </div>
+            <span className="bento-card__icon">
+              <WalletCreditCardRegular />
+            </span>
+          </div>
+          <p className="bento-card__sub">
+            Remaining of your ₹{parsedBudget.toLocaleString('en-IN')} monthly living budget
+          </p>
+          <div className="wallet-stats-row">
+            <div>
+              <span>Verified Paid</span>
+              <strong>₹{totalPaid.toLocaleString('en-IN')}</strong>
+            </div>
+            <div>
+              <span>Pending</span>
+              <strong>{pendingPaymentsCount}</strong>
+            </div>
+            <div>
+              <span>Records</span>
+              <strong>{payments.length}</strong>
+            </div>
+          </div>
+          <div className="bento-card__actions">
+            <Button appearance="primary" onClick={() => navigate('/payments')}>Manage Payments</Button>
+            <Button appearance="subtle" onClick={() => navigate('/mess')}>Renew Mess</Button>
+          </div>
+        </Card>
+
+        <Card className="bento-card">
+          <div className="bento-card__head">
+            <div>
+              <span className="eyebrow">Recent Activity</span>
+              <h3>Booking &amp; Order History</h3>
+            </div>
+            <Button size="small" appearance="subtle" onClick={() => navigate('/bookings')}>
+              View all
+            </Button>
+          </div>
+          {bookings.length === 0 && orders.length === 0 ? (
+            <p className="bento-empty">No room bookings or marketplace orders yet. Explore rooms or essentials to start.</p>
+          ) : (
+            <div className="bento-list">
+              {bookings.slice(0, 2).map((b) => (
+                <div key={b.id} className="bento-list-row">
+                  <div>
+                    <strong>{b.hostelName}</strong>
+                    <small>{b.bookingCode} · {b.checkInDate}</small>
+                  </div>
+                  <div className="bento-list-row__right">
+                    <b>₹{b.totalAmount.toLocaleString('en-IN')}</b>
+                    <Badge appearance="tint" color={b.status === 'Paid' ? 'success' : b.status === 'Cancelled' ? 'danger' : 'warning'}>
+                      {b.status}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+              {orders.slice(0, 2).map((o) => (
+                <div key={o.id} className="bento-list-row">
+                  <div>
+                    <strong>Order {o.orderNumber}</strong>
+                    <small>{o.items.length} item(s) · {o.deliveryAddress}</small>
+                  </div>
+                  <div className="bento-list-row__right">
+                    <b>₹{o.totalAmount.toLocaleString('en-IN')}</b>
+                    <Badge appearance="tint" color={o.paymentStatus === 'paid' ? 'success' : 'warning'}>
+                      {o.status}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Card className="bento-card">
+          <div className="bento-card__head">
+            <div>
+              <span className="eyebrow">Account &amp; Alerts</span>
+              <h3>Profile &amp; Notifications</h3>
+            </div>
+            <Badge appearance="tint" color={unreadCount > 0 ? 'warning' : 'success'}>
+              {unreadCount} unread
+            </Badge>
+          </div>
+          <div className="dashboard-profile-mini">
+            <Avatar name={user?.name ?? 'Student'} size={48} />
+            <div>
+              <strong>{user?.name ?? 'Student'}</strong>
+              <span>{user?.email}</span>
+              <small>{location.label} · {user?.course || user?.role || 'student'}</small>
+            </div>
+          </div>
+          <div className="bento-list">
+            {notifications.length === 0 ? (
+              <p className="bento-empty">You are all caught up on alerts.</p>
+            ) : (
+              notifications.slice(0, 2).map((n) => (
+                <div key={n.id} className="bento-list-row">
+                  <div>
+                    <strong>{n.title}</strong>
+                    <small>{n.message}</small>
+                  </div>
+                  <AlertRegular />
+                </div>
+              ))
+            )}
+          </div>
+          <div className="bento-card__actions">
+            <Button appearance="secondary" onClick={() => navigate('/profile')}>Edit Profile</Button>
+            <Button appearance="subtle" onClick={() => navigate('/messages')}>Messages</Button>
+          </div>
+        </Card>
+      </section>
+
+      {/* KPI Metrics */}
       <section className="kpi-grid">
         <Card className="kpi">
           <div className="kpi-label"><span>Available rooms</span><BuildingRegular /></div>
@@ -594,11 +945,12 @@ function Dashboard({ navigate, user }: { navigate: (path: string) => void; user:
         </Card>
       </section>
 
+      {/* Decision Engine */}
       <section className="decision-engine">
         <div className="section-heading">
           <div><span className="eyebrow">Recommended StudentHub package</span><h2>Best complete living combination</h2></div>
           <div className="budget-picker">
-            <Field label="Monthly living budget">
+            <Field label="Monthly living budget (₹)">
               <Input type="number" value={monthlyBudget} onChange={(_, data) => setMonthlyBudget(data.value)} placeholder="15000" />
             </Field>
             <Button appearance="primary" onClick={load}>Recalculate</Button>
@@ -661,60 +1013,66 @@ function Dashboard({ navigate, user }: { navigate: (path: string) => void; user:
       <HowItWorks />
 
       <section>
-        <div className="section-heading"><h2>Your next steps</h2><span>Updated just now</span></div>
+        <div className="section-heading"><h2>Explore StudentHub picks</h2><span>Updated just now</span></div>
         <div className="content-grid">
           {hostels.slice(0, 1).map((hostel) => (
-            <Card key={hostel.id}>
-              <CardHeader header={<strong>{hostel.name}</strong>} action={<Badge appearance="tint" color={hostel.verified ? 'success' : 'warning'}>{hostel.verified ? 'Verified' : 'Listed'}</Badge>} />
-              <CardPreview>
+            <Card key={hostel.id} className="spotlight-card">
+              <div className="spotlight-card__media">
                 <img
                   className="card-image"
                   src={resolveImageUrl(hostel.image, FALLBACK_ROOM_IMAGE)}
                   onError={handleImageError(FALLBACK_ROOM_IMAGE)}
                   alt={hostel.name}
                 />
-              </CardPreview>
-              <CardFooter><Button appearance="primary" onClick={() => navigate('/hostels')}>View &amp; book room</Button></CardFooter>
-            </Card>
-          ))}
-          {meals.slice(2, 3).map((meal) => (
-            <Card key={meal.id}>
-              <CardHeader header={<strong>Dinner tonight</strong>} action={<Badge appearance="tint" color="warning">Upcoming</Badge>} />
-              <CardPreview>
-                <img
-                  className="card-image"
-                  src={resolveImageUrl(
-                    meal.name === 'Dinner' ? 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=900' : meal.image,
-                    FALLBACK_MEAL_IMAGE,
-                  )}
-                  onError={handleImageError(FALLBACK_MEAL_IMAGE)}
-                  alt={meal.name ?? 'Dinner tonight'}
-                />
-              </CardPreview>
-              <div className="card-copy"><h3>North Campus Mess</h3><p>{meal.menu}</p><span>7:30–9:30 PM</span></div>
-              <CardFooter><Button appearance="secondary" onClick={() => navigate('/mess')}>View mess plan</Button></CardFooter>
+                <Badge appearance="filled" color={hostel.verified ? 'success' : 'warning'}>
+                  {hostel.verified ? 'Verified Stay' : 'Listed'}
+                </Badge>
+              </div>
+              <div className="card-copy">
+                <h3>{hostel.name}</h3>
+                <p>{hostel.area} · ₹{hostel.rent.toLocaleString('en-IN')}/mo</p>
+              </div>
+              <div className="spotlight-card__footer">
+                <Button appearance="primary" onClick={() => navigate('/hostels')}>View &amp; book room</Button>
+              </div>
             </Card>
           ))}
           {roommates.slice(0, 1).map((match) => (
-            <Card key={match.id}>
-              <CardHeader header={<strong>Top roommate match</strong>} action={<Badge appearance="tint" color="warning">{match.match}%</Badge>} />
-              <div className="person-row"><Avatar name={match.name} image={match.avatar ? { src: match.avatar } : undefined} /><div><strong>{match.name}</strong><p>{match.course} · {match.budget}</p></div></div>
-              <CardFooter><Button appearance="primary" onClick={() => navigate('/roommates')}>Review match</Button></CardFooter>
+            <Card key={match.id} className="spotlight-card">
+              <div className="spotlight-card__head">
+                <strong>Top roommate match</strong>
+                <Badge appearance="tint" color="success">{match.match}% match</Badge>
+              </div>
+              <div className="person-row">
+                <Avatar name={match.name} size={40} image={match.avatar ? { src: match.avatar } : undefined} />
+                <div>
+                  <strong>{match.name}</strong>
+                  <p>{match.course} · {match.budget}</p>
+                </div>
+              </div>
+              <div className="spotlight-card__footer">
+                <Button appearance="primary" onClick={() => navigate('/roommates')}>Review match</Button>
+              </div>
             </Card>
           ))}
           {listings.slice(0, 1).map((listing) => (
-            <Card key={listing.id}>
-              <CardHeader header={<strong>Marketplace highlight</strong>} action={<Badge>{listing.condition}</Badge>} />
-              <CardPreview>
+            <Card key={listing.id} className="spotlight-card">
+              <div className="spotlight-card__media">
                 <img
                   className="card-image"
                   src={resolveImageUrl(listing.image, FALLBACK_PRODUCT_IMAGE)}
                   onError={handleImageError(FALLBACK_PRODUCT_IMAGE)}
                   alt={listing.title}
                 />
-              </CardPreview>
-              <div className="card-copy"><h3>{listing.title}</h3><p>{listing.seller} · ₹{listing.price.toLocaleString('en-IN')}</p><Badge appearance="tint" color="success">{listing.stock} in stock</Badge></div>
-              <CardFooter><Button appearance="secondary" onClick={() => navigate('/marketplace')}>Open marketplace</Button></CardFooter>
+                <Badge appearance="filled" color="success">{listing.stock} in stock</Badge>
+              </div>
+              <div className="card-copy">
+                <h3>{listing.title}</h3>
+                <p>{listing.seller} · ₹{listing.price.toLocaleString('en-IN')}</p>
+              </div>
+              <div className="spotlight-card__footer">
+                <Button appearance="secondary" onClick={() => navigate('/marketplace')}>Open marketplace</Button>
+              </div>
             </Card>
           ))}
         </div>
@@ -1070,67 +1428,97 @@ function RoommatesPage() {
       hobby: hobby.trim() || undefined,
     })
 
-  if (loading) return <><PageHeader title="Roommate Matches" /><LoadingGrid /></>
+  if (loading) return <><PageHeader title="Find Roommates" /><LoadingGrid /></>
   return (
     <>
-      <PageHeader title="Roommate Matches" eyebrow="Compatibility-ranked suggestions" />
-      <div className="split-layout">
-        <Card className="filters">
-          <h3>Search preferences</h3>
-          <Field label="Course"><Input value={course} onChange={(_, data) => setCourse(data.value)} placeholder="Computer Science" /></Field>
-          <Field label="Maximum budget"><Input type="number" value={budgetMax} onChange={(_, data) => setBudgetMax(data.value)} placeholder="9000" /></Field>
-          <Field label="Lifestyle"><Input value={preference} onChange={(_, data) => setPreference(data.value)} placeholder="Clean, Vegetarian" /></Field>
-          <Field label="Sleeping schedule"><Input value={sleep} onChange={(_, data) => setSleep(data.value)} placeholder="Early riser or night owl" /></Field>
-          <Field label="Study style"><Input value={study} onChange={(_, data) => setStudy(data.value)} placeholder="Quiet study or group study" /></Field>
-          <Field label="Diet"><Input value={diet} onChange={(_, data) => setDiet(data.value)} placeholder="Vegetarian" /></Field>
-          <Field label="Hobbies"><Input value={hobby} onChange={(_, data) => setHobby(data.value)} placeholder="Chess, music, sports" /></Field>
-          <Button appearance="primary" onClick={apply}>Find roommates</Button>
-          <Button
-            appearance="subtle"
-            onClick={() => {
-              setCourse(''); setBudgetMax(''); setPreference(''); setSleep(''); setStudy(''); setDiet(''); setHobby('')
-              load()
-            }}
-          >
-            Clear
-          </Button>
+      <PageHeader title="Find Roommates" eyebrow="Compatibility-ranked student matches" />
+      <div className="roommates-layout">
+        <Card className="roommates-filter-card">
+          <div className="section-heading">
+            <div>
+              <h3>Roommate preferences</h3>
+              <p className="eyebrow">Filter profiles by academic stream, budget, sleep habits, and lifestyle.</p>
+            </div>
+            <div className="form-actions">
+              <Button appearance="primary" onClick={apply}>Find roommates</Button>
+              <Button
+                appearance="subtle"
+                onClick={() => {
+                  setCourse(''); setBudgetMax(''); setPreference(''); setSleep(''); setStudy(''); setDiet(''); setHobby('')
+                  load()
+                }}
+              >
+                Clear
+              </Button>
+            </div>
+          </div>
+          <div className="roommate-filter-grid">
+            <Field label="Course"><Input value={course} onChange={(_, data) => setCourse(data.value)} placeholder="Computer Science" /></Field>
+            <Field label="Maximum budget (₹/mo)"><Input type="number" value={budgetMax} onChange={(_, data) => setBudgetMax(data.value)} placeholder="9000" /></Field>
+            <Field label="Lifestyle"><Input value={preference} onChange={(_, data) => setPreference(data.value)} placeholder="Clean, Quiet" /></Field>
+            <Field label="Sleeping schedule"><Input value={sleep} onChange={(_, data) => setSleep(data.value)} placeholder="Early riser or night owl" /></Field>
+            <Field label="Study style"><Input value={study} onChange={(_, data) => setStudy(data.value)} placeholder="Quiet study or group study" /></Field>
+            <Field label="Diet"><Input value={diet} onChange={(_, data) => setDiet(data.value)} placeholder="Vegetarian" /></Field>
+            <Field label="Hobbies"><Input value={hobby} onChange={(_, data) => setHobby(data.value)} placeholder="Chess, music, sports" /></Field>
+          </div>
         </Card>
         {matches.length === 0 ? (
           <EmptyState title="No compatible matches yet" action="Reset filters" onAction={() => load()} />
         ) : (
-          <Card className="table-card">
-            <table>
-              <thead><tr><th>Student</th><th>Course</th><th>Budget</th><th>Preferences</th><th>Match</th><th></th></tr></thead>
-              <tbody>
-                {matches.map((match) => (
-                  <tr key={match.id}>
-                    <td><div className="person-row"><Avatar name={match.name} image={match.avatar ? { src: match.avatar } : undefined} /><strong>{match.name}</strong></div></td>
-                    <td>{match.course}</td>
-                    <td>{match.budget}</td>
-                    <td>{match.preferences?.join(' · ') ?? 'Open to preferences'}</td>
-                    <td><Badge appearance="tint" color="warning">{match.match}%</Badge></td>
-                    <td>
-                      <Button
-                        appearance="primary"
-                        onClick={() => window.dispatchEvent(new CustomEvent('studenthub-thank', { detail: `Connection request sent to ${match.name}.` }))}
-                      >
-                        Connect
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Card>
+          <section className="roommate-grid" aria-label="Compatible roommate profiles">
+            {matches.map((match) => (
+              <Card key={match.id} className="roommate-card">
+                <div className="roommate-card__head">
+                  <div className="person-row">
+                    <Avatar name={match.name} size={40} image={match.avatar ? { src: match.avatar } : undefined} />
+                    <div>
+                      <strong className="roommate-card__name">{match.name}</strong>
+                      <div className="roommate-card__course">{match.course}</div>
+                    </div>
+                  </div>
+                  <Badge appearance="tint" color={match.match >= 85 ? 'success' : 'warning'}>
+                    {match.match}% match
+                  </Badge>
+                </div>
+                <div className="roommate-card__budget">
+                  <span>Monthly budget</span>
+                  <strong>{match.budget}</strong>
+                </div>
+                <div className="property-card__amenities">
+                  {(match.preferences && match.preferences.length > 0 ? match.preferences : ['Open to preferences']).map((pref) => (
+                    <span className="amenity-chip" key={`${match.id}-${pref}`}>{pref}</span>
+                  ))}
+                </div>
+                <div className="roommate-card__footer">
+                  <Button
+                    appearance="primary"
+                    onClick={() => window.dispatchEvent(new CustomEvent('studenthub-thank', { detail: `Connection request sent to ${match.name}.` }))}
+                  >
+                    Connect
+                  </Button>
+                </div>
+              </Card>
+            ))}
+          </section>
         )}
       </div>
     </>
   )
 }
 
-function MessPage({ user }: { user: User | null }) {
+function MessPage({
+  user,
+  preselectedMeal,
+  onClearPreselected,
+}: {
+  user: User | null
+  preselectedMeal?: Meal | null
+  onClearPreselected?: () => void
+}) {
   const [meals, setMeals] = useState<Meal[]>([])
   const [loading, setLoading] = useState(true)
+  const [selectedMeal, setSelectedMeal] = useState<Meal | null>(preselectedMeal ?? null)
+  const [planChoice, setPlanChoice] = useState<'monthly' | 'single'>(preselectedMeal ? 'single' : 'monthly')
   const [payMethod, setPayMethod] = useState<'razorpay' | 'upi'>('razorpay')
   const [paymentMessage, setPaymentMessage] = useState('')
   const [upiIntent, setUpiIntent] = useState('')
@@ -1139,6 +1527,8 @@ function MessPage({ user }: { user: User | null }) {
   const [showPlanForm, setShowPlanForm] = useState(false)
   const [plan, setPlan] = useState({ name: '', meal: '', menu: '', time: '', price: '', imageUrl: '' })
   const [planImage, setPlanImage] = useState<File | null>(null)
+  const checkoutRef = useRef<HTMLDivElement | null>(null)
+  const { location } = useLocationContext()
 
   const load = useCallback(() => {
     void api.getMessMenu().then(setMeals).finally(() => setLoading(false))
@@ -1147,8 +1537,18 @@ function MessPage({ user }: { user: User | null }) {
     load()
   }, [load])
 
-  if (loading) return <><PageHeader title="Mess Dining" /><LoadingGrid /></>
-  if (meals.length === 0) return <><PageHeader title="Mess Dining" /><EmptyState title="No menu published" action="Refresh" onAction={load} /></>
+  useEffect(() => {
+    if (preselectedMeal) {
+      setSelectedMeal(preselectedMeal)
+      setPlanChoice('single')
+      window.setTimeout(() => {
+        checkoutRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }, 120)
+    }
+  }, [preselectedMeal])
+
+  if (loading) return <><PageHeader title="Mess Menu & Dining" /><LoadingGrid /></>
+  if (meals.length === 0) return <><PageHeader title="Mess Menu & Dining" /><EmptyState title="No menu published" action="Refresh" onAction={load} /></>
 
   const addPlan = async () => {
     try {
@@ -1165,6 +1565,28 @@ function MessPage({ user }: { user: User | null }) {
     }
   }
 
+  const handleBookMealClick = (meal: Meal) => {
+    setSelectedMeal(meal)
+    setPlanChoice('single')
+    setPaymentMessage('')
+    setUpiError('')
+    checkoutRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    window.dispatchEvent(
+      new CustomEvent('studenthub-thank', {
+        detail: `${meal.name ?? meal.meal ?? 'Meal'} selected. Complete checkout on the right.`,
+      }),
+    )
+  }
+
+  const checkoutTitle =
+    planChoice === 'single' && selectedMeal
+      ? `${selectedMeal.name ?? selectedMeal.meal} Meal Pass`
+      : 'Monthly Mess Plan (22 meals)'
+  const checkoutAmount =
+    planChoice === 'single' && selectedMeal
+      ? Number(selectedMeal.price ?? 90)
+      : 2800
+
   const renew = async () => {
     setPaymentMessage('')
     setUpiError('')
@@ -1172,11 +1594,14 @@ function MessPage({ user }: { user: User | null }) {
     setUpiQr('')
     try {
       if (payMethod === 'razorpay') {
-        const payOrder = await api.createPaymentOrder({ paymentType: 'mess', referenceId: 1 })
-        const outcome = await runRazorpayFlow(payOrder, user, 'Monthly Mess Plan')
+        const payOrder = await api.createPaymentOrder({
+          paymentType: 'mess',
+          referenceId: Number(selectedMeal?.id) || 1,
+        })
+        const outcome = await runRazorpayFlow(payOrder, user, checkoutTitle)
         setPaymentMessage(outcome.message)
       } else {
-        const result = await api.checkoutPayment({ purpose: 'November meal plan', amount: 2800, method: 'upi' })
+        const result = await api.checkoutPayment({ purpose: checkoutTitle, amount: checkoutAmount, method: 'upi' })
         setUpiIntent(result.upiIntent ?? '')
         setUpiError(result.upiError ?? '')
         setUpiQr(result.upiQrData ? await QRCode.toDataURL(result.upiQrData, { width: 220, margin: 1 }) : '')
@@ -1190,7 +1615,12 @@ function MessPage({ user }: { user: User | null }) {
   const canManage = user?.role === 'mess_owner' || user?.role === 'admin'
   return (
     <>
-      <PageHeader title="Mess Dining" eyebrow="North Campus Mess" {...(canManage ? { action: 'Add meal plan', onAction: () => setShowPlanForm(true) } : {})} />
+      <PageHeader
+        title="Mess Menu & Dining"
+        eyebrow={`Daily campus meals · Serving near ${location.label}`}
+        {...(canManage ? { action: 'Add meal plan', onAction: () => setShowPlanForm(true) } : {})}
+      />
+
       {showPlanForm && canManage && (
         <Card className="owner-publish-form">
           <h3>Publish a mess plan</h3>
@@ -1208,61 +1638,114 @@ function MessPage({ user }: { user: User | null }) {
           </div>
         </Card>
       )}
+
       <div className="mess-layout">
-        <section className="meal-list">
-          {meals.map((meal) => (
-            <Card key={meal.id} className="meal-row">
-              <img
-                className="meal-row__image"
-                src={resolveImageUrl(
-                  meal.name === 'Dinner' && meal.image === 'https://images.unsplash.com/photo-1547592180-85f173990554?w=900'
-                    ? 'https://images.unsplash.com/photo-1585937421612-70a008356fbe?w=900'
-                    : meal.image,
-                  FALLBACK_MEAL_IMAGE,
-                )}
-                onError={handleImageError(FALLBACK_MEAL_IMAGE)}
-                alt={meal.name ?? meal.meal ?? 'Mess meal'}
-              />
-              <div>
-                <span className="meal-time"><CalendarRegular /> {meal.time}</span>
-                <h3>{meal.name ?? meal.meal}</h3>
-                <p>{meal.menu}</p>
-              </div>
-              <div className="meal-row__meta">
-                <strong>₹{meal.price ?? 0}</strong>
-                <Badge appearance="tint" color="informative">★ {meal.rating ?? 4.5}</Badge>
-                <Badge appearance="tint" color={meal.state === 'Serving' ? 'success' : meal.state === 'Upcoming' ? 'warning' : 'informative'}>{meal.state}</Badge>
-              </div>
-            </Card>
-          ))}
+        <section className="food-cards-grid mess-cards-grid">
+          {meals.map((meal) => {
+            const mealTitle = meal.name ?? meal.meal ?? 'Mess Meal'
+            const isSelected = selectedMeal?.id === meal.id && planChoice === 'single'
+            const statusColor = meal.state === 'Serving' ? 'success' : meal.state === 'Upcoming' ? 'warning' : 'informative'
+            return (
+              <Card key={meal.id} className={`food-card ${isSelected ? 'food-card--selected' : ''}`}>
+                <div className="food-card__media">
+                  <img
+                    src={resolveMealImage(meal)}
+                    onError={handleImageError(FALLBACK_MEAL_IMAGE)}
+                    alt={mealTitle}
+                  />
+                  <div className="food-card__badges">
+                    <Badge appearance="filled" color={statusColor}>{meal.state}</Badge>
+                    <span className="food-card__rating">
+                      <StarFilled /> {(meal.rating ?? 4.5).toFixed(1)}
+                    </span>
+                  </div>
+                </div>
+                <div className="food-card__body">
+                  <div className="food-card__time">
+                    <ClockRegular /> <span>{meal.time}</span>
+                  </div>
+                  <h3>{mealTitle}</h3>
+                  <p>{meal.menu}</p>
+                </div>
+                <div className="food-card__footer">
+                  <div className="food-card__price">
+                    <strong>₹{(meal.price ?? 80).toLocaleString('en-IN')}</strong>
+                    <small>per plate</small>
+                  </div>
+                  <Button appearance="primary" onClick={() => handleBookMealClick(meal)}>
+                    {isSelected ? 'Selected ✓' : 'Book Now'}
+                  </Button>
+                </div>
+              </Card>
+            )
+          })}
         </section>
-        <Card className="mess-plan">
-          <h3>November meal plan</h3>
-          <p>Vegetarian · 22 meals</p>
-          <strong>₹2,800/month</strong>
-          <Field label="Payment gateway">
-            <select className="native-select" value={payMethod} onChange={(event) => setPayMethod(event.target.value as 'razorpay' | 'upi')}>
-              <option value="razorpay">Razorpay Checkout</option>
-              <option value="upi">Direct UPI QR</option>
-            </select>
-          </Field>
-          <Button appearance="primary" disabled={user?.role !== 'student'} onClick={renew}>
-            {user?.role === 'student' ? 'Pay & renew' : 'Students only'}
-          </Button>
-          {payMethod === 'upi' && upiIntent && (
-            <div className="upi-actions">
-              <Button appearance="primary" onClick={() => { window.location.href = upiIntent }}>Open UPI app</Button>
-              {upiQr && <img className="upi-qr" src={upiQr} alt="UPI payment QR code" />}
-              <span>Scan with Google Pay, PhonePe, Paytm or any UPI app.</span>
+
+        <div ref={checkoutRef}>
+          <Card className="mess-plan">
+            <div className="mess-plan__header">
+              <span className="eyebrow">Connected Dining Checkout</span>
+              <h3>{checkoutTitle}</h3>
+              <p>
+                {planChoice === 'single' && selectedMeal
+                  ? `${selectedMeal.menu} · ${selectedMeal.time}`
+                  : 'Vegetarian & balanced · 22 meals · Flexible campus pickup'}
+              </p>
             </div>
-          )}
-          {payMethod === 'upi' && upiError && (
-            <MessageBar intent="warning"><MessageBarBody>{upiError}. Set UPI_MERCHANT_VPA and restart the API.</MessageBarBody></MessageBar>
-          )}
-          {paymentMessage && (
-            <MessageBar intent="info"><MessageBarBody>{paymentMessage}</MessageBarBody></MessageBar>
-          )}
-        </Card>
+
+            <div className="mess-plan__mode-tabs">
+              <button
+                type="button"
+                className={planChoice === 'monthly' ? 'is-active' : ''}
+                onClick={() => {
+                  setPlanChoice('monthly')
+                  onClearPreselected?.()
+                }}
+              >
+                Monthly Plan (₹2,800)
+              </button>
+              <button
+                type="button"
+                className={planChoice === 'single' ? 'is-active' : ''}
+                disabled={!selectedMeal && meals.length === 0}
+                onClick={() => {
+                  if (!selectedMeal && meals[0]) setSelectedMeal(meals[0])
+                  setPlanChoice('single')
+                }}
+              >
+                Single Meal ({selectedMeal ? `₹${selectedMeal.price ?? 80}` : 'Select'})
+              </button>
+            </div>
+
+            <div className="mess-plan__price-box">
+              <span>Payable Total</span>
+              <strong>₹{checkoutAmount.toLocaleString('en-IN')}</strong>
+            </div>
+
+            <Field label="Payment gateway">
+              <select className="native-select" value={payMethod} onChange={(event) => setPayMethod(event.target.value as 'razorpay' | 'upi')}>
+                <option value="razorpay">Razorpay Checkout</option>
+                <option value="upi">Direct UPI QR</option>
+              </select>
+            </Field>
+            <Button appearance="primary" size="large" disabled={user?.role !== 'student'} onClick={renew}>
+              {user?.role === 'student' ? `Pay & Book ₹${checkoutAmount.toLocaleString('en-IN')}` : 'Students only'}
+            </Button>
+            {payMethod === 'upi' && upiIntent && (
+              <div className="upi-actions">
+                <Button appearance="primary" onClick={() => { window.location.href = upiIntent }}>Open UPI app</Button>
+                {upiQr && <img className="upi-qr" src={upiQr} alt="UPI payment QR code" />}
+                <span>Scan with Google Pay, PhonePe, Paytm or any UPI app.</span>
+              </div>
+            )}
+            {payMethod === 'upi' && upiError && (
+              <MessageBar intent="warning"><MessageBarBody>{upiError}. Set UPI_MERCHANT_VPA and restart the API.</MessageBarBody></MessageBar>
+            )}
+            {paymentMessage && (
+              <MessageBar intent="info"><MessageBarBody>{paymentMessage}</MessageBarBody></MessageBar>
+            )}
+          </Card>
+        </div>
       </div>
     </>
   )
@@ -1333,15 +1816,25 @@ function MessagesPage() {
 
 function ThankYouToast() {
   const [message, setMessage] = useState('')
+  const timerRef = useRef<number | null>(null)
   useEffect(() => {
     const show = (event: Event) => {
       setMessage((event as CustomEvent<string>).detail || 'Thank you!')
-      window.setTimeout(() => setMessage(''), 3500)
+      if (timerRef.current) window.clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(() => setMessage(''), 3800)
     }
     window.addEventListener('studenthub-thank', show)
-    return () => window.removeEventListener('studenthub-thank', show)
+    return () => {
+      window.removeEventListener('studenthub-thank', show)
+      if (timerRef.current) window.clearTimeout(timerRef.current)
+    }
   }, [])
-  return message ? <div className="thank-toast"><CheckmarkCircleRegular /> <span>{message}</span></div> : null
+  return message ? (
+    <div className="thank-toast" role="status" aria-live="polite">
+      <CheckmarkCircleRegular />
+      <span>{message}</span>
+    </div>
+  ) : null
 }
 
 function StudentSafetyFooter({ navigate }: { navigate: (path: string) => void }) {
@@ -1355,7 +1848,7 @@ function StudentSafetyFooter({ navigate }: { navigate: (path: string) => void })
     <footer className="student-safety-footer">
       <div className="student-safety-footer__brand">
         <span className="brand-mark"><HatGraduationRegular /></span>
-        <div><strong>StudentHub</strong><p>Student living, support and safety in one campus ecosystem.</p></div>
+        <div><strong>StudentHub</strong><p>Student living, dining, support and safety in one campus ecosystem.</p></div>
       </div>
       <div className="student-safety-footer__grid">
         <section>
@@ -1509,6 +2002,7 @@ function CreateAccountView({ onCreated, onCancel }: { onCreated: (user: User) =>
   return (
     <div className="auth-page">
       <Card className="auth-card">
+        <div className="brand auth-brand"><span className="brand-mark"><HatGraduationRegular /></span><strong>StudentHub</strong></div>
         <h1>Create account</h1>
         <p>Join StudentHub as a student, seller, or service owner.</p>
         <Field label="Account type">

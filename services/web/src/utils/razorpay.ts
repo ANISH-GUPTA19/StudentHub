@@ -75,7 +75,7 @@ export async function runRazorpayFlow(
         email: user?.email ?? '',
         contact: user?.phone ?? '',
       },
-      theme: { color: '#087F73' },
+      theme: { color: '#0B3D2E' },
       modal: {
         ondismiss: async () => {
           await api.failPayment(orderResult.payment.id, 'Payment cancelled by user in checkout modal').catch(() => undefined)

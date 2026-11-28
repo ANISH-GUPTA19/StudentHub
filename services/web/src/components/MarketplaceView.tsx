@@ -21,11 +21,13 @@ import {
   ShoppingBagRegular,
 } from '@fluentui/react-icons'
 import { api } from '../api'
+import { useLocationContext } from '../context/LocationContext'
 import type { Cart, Product, ProductOrder, SellerOrderItem, User } from '../types/entities'
 import { runRazorpayFlow, type GatewayOutcome } from '../utils/razorpay'
 import { FALLBACK_PRODUCT_IMAGE, handleImageError, resolveImageUrl } from '../utils/time'
 
 export function MarketplaceView({ user }: { user: User | null }) {
+  const { location: selectedLocation, openModal: openLocationModal } = useLocationContext()
   const canManage = user?.role === 'seller' || user?.role === 'admin'
   const isStudent = user?.role === 'student'
 
@@ -53,7 +55,14 @@ export function MarketplaceView({ user }: { user: User | null }) {
   const [reviewRating, setReviewRating] = useState(5)
   const [reviewComment, setReviewComment] = useState('')
   const [feedbackByProduct, setFeedbackByProduct] = useState<Record<string, { id: string; rating: number; comment: string }[]>>({})
-  const [savedListingIds, setSavedListingIds] = useState<string[]>(() => JSON.parse(localStorage.getItem('studenthub.savedListings') ?? '[]'))
+  const [savedListingIds, setSavedListingIds] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('studenthub.savedListings') ?? '[]')
+      return Array.isArray(raw) ? raw.map(String) : []
+    } catch {
+      return []
+    }
+  })
 
   // Checkout
   const [deliveryName, setDeliveryName] = useState(user?.name ?? '')
@@ -129,7 +138,7 @@ export function MarketplaceView({ user }: { user: User | null }) {
       .catch(() => undefined)
   }, [products])
 
-  const openProductDetail = async (product: Product) => {
+  const openProductDetail = useCallback(async (product: Product) => {
     setDetailQty(1)
     window.scrollTo({ top: 0, behavior: 'smooth' })
     try {
@@ -138,7 +147,20 @@ export function MarketplaceView({ user }: { user: User | null }) {
     } catch {
       setSelectedProduct(product)
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    if (loading) return
+    const targetId = window.sessionStorage.getItem('studenthub.openProductId')
+    if (!targetId) return
+    const savedMeta: Record<string, Product> = JSON.parse(localStorage.getItem('studenthub.savedListingsMeta') ?? '{}')
+    const match = products.find((p) => String(p.id) === String(targetId)) ?? savedMeta[String(targetId)]
+    window.sessionStorage.removeItem('studenthub.openProductId')
+    if (match) {
+      setTab('browse')
+      void openProductDetail(match)
+    }
+  }, [loading, products, openProductDetail])
 
   const handleAddToCart = async (product: Product, quantity = 1) => {
     if (!isStudent) return
@@ -325,10 +347,21 @@ export function MarketplaceView({ user }: { user: User | null }) {
     setTab('seller')
   }
 
-  const toggleSave = (id: string) => {
-    const next = savedListingIds.includes(id) ? savedListingIds.filter((x) => x !== id) : [...savedListingIds, id]
+  const toggleSave = (product: Product) => {
+    const idStr = String(product.id)
+    const isRemoving = savedListingIds.includes(idStr)
+    const next = isRemoving ? savedListingIds.filter((x) => x !== idStr) : [...savedListingIds, idStr]
     setSavedListingIds(next)
     localStorage.setItem('studenthub.savedListings', JSON.stringify(next))
+    try {
+      const savedMeta: Record<string, Product> = JSON.parse(localStorage.getItem('studenthub.savedListingsMeta') ?? '{}')
+      if (isRemoving) delete savedMeta[idStr]
+      else savedMeta[idStr] = product
+      localStorage.setItem('studenthub.savedListingsMeta', JSON.stringify(savedMeta))
+    } catch {
+      // ignore storage quota errors
+    }
+    notify(isRemoving ? `${product.title} removed from saved listings.` : `${product.title} saved to your shortlist.`)
   }
 
   if (loading) {
@@ -611,8 +644,8 @@ export function MarketplaceView({ user }: { user: User | null }) {
                         <Button
                           icon={<BookmarkRegular />}
                           aria-label="Save listing"
-                          appearance={savedListingIds.includes(product.id) ? 'primary' : 'secondary'}
-                          onClick={() => toggleSave(product.id)}
+                          appearance={savedListingIds.includes(String(product.id)) ? 'primary' : 'secondary'}
+                          onClick={() => toggleSave(product)}
                         />
                       </CardFooter>
                       {isStudent && (
@@ -734,6 +767,18 @@ export function MarketplaceView({ user }: { user: User | null }) {
             <Field label="Hostel / Campus Delivery Address" required>
               <Textarea value={deliveryAddress} onChange={(_, d) => setDeliveryAddress(d.value)} placeholder="Hostel name, room no., campus gate" />
             </Field>
+            <div className="checkout-location-helper">
+              <Button
+                size="small"
+                appearance="secondary"
+                onClick={() => setDeliveryAddress((cur) => (cur.trim() ? `${cur.trim()}, ${selectedLocation.label}` : selectedLocation.label))}
+              >
+                Use {selectedLocation.label}
+              </Button>
+              <Button size="small" appearance="subtle" onClick={openLocationModal}>
+                Change location
+              </Button>
+            </div>
             <Field label="Delivery Notes">
               <Input value={orderNotes} onChange={(_, d) => setOrderNotes(d.value)} placeholder="Call upon arrival" />
             </Field>

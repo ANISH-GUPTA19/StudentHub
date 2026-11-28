@@ -4,7 +4,6 @@ import {
   Button,
   Card,
   CardFooter,
-  CardHeader,
   CardPreview,
   Field,
   Input,
@@ -14,8 +13,9 @@ import {
   SkeletonItem,
   Textarea,
 } from '@fluentui/react-components'
-import { BookmarkRegular, DismissRegular, SearchRegular } from '@fluentui/react-icons'
+import { BookmarkRegular, DismissRegular, FilterRegular, LocationRegular, SearchRegular } from '@fluentui/react-icons'
 import { api } from '../api'
+import { useLocationContext } from '../context/LocationContext'
 import {
   computeLocalComparison,
   DEMO_HOSTELS,
@@ -25,8 +25,20 @@ import {
 import type { Hostel, RoomAvailabilityRoom, RoomBooking, RoomComparison, User } from '../types/entities'
 import { runRazorpayFlow, type GatewayOutcome } from '../utils/razorpay'
 import { FALLBACK_ROOM_IMAGE, handleImageError, resolveImageUrl } from '../utils/time'
+import { LocationInputGroup, type LocationFieldsValue } from './LocationInputGroup'
+
+const EMPTY_LOCATION: LocationFieldsValue = {
+  city: '',
+  locality: '',
+  address: '',
+  landmark: '',
+  pinCode: '',
+}
+
+const OPTIONAL_POPULAR_LOCATIONS = ['Kanpur', 'Delhi', 'Noida', 'Lucknow', 'Mumbai']
 
 export function RoomsView({ user }: { user: User | null }) {
+  const { location: selectedLocation, openModal: openLocationModal } = useLocationContext()
   const canManage = user?.role === 'hostel_owner' || user?.role === 'admin'
   const isStudent = user?.role === 'student'
 
@@ -34,22 +46,30 @@ export function RoomsView({ user }: { user: User | null }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  // Search & Filters
+  // Search & Dynamic Location Filters
   const [searchInput, setSearchInput] = useState('')
-  const [appliedLocation, setAppliedLocation] = useState('')
+  const [appliedQuery, setAppliedQuery] = useState('')
+  const [locationFilter, setLocationFilter] = useState<LocationFieldsValue>(EMPTY_LOCATION)
+  const [appliedLocationFilter, setAppliedLocationFilter] = useState<LocationFieldsValue>(EMPTY_LOCATION)
   const [maxRent, setMaxRent] = useState('')
   const [gender, setGender] = useState('Any')
   const [roomType, setRoomType] = useState('all')
   const [amenities, setAmenities] = useState('')
   const [availableOnly, setAvailableOnly] = useState(false)
   const [sortBy, setSortBy] = useState<'recommended' | 'rent_asc' | 'rent_desc' | 'rating_desc'>('recommended')
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
 
   // Compare & Save
   const [selectedRooms, setSelectedRooms] = useState<string[]>([])
   const [comparisons, setComparisons] = useState<RoomComparison[]>([])
-  const [savedStayIds, setSavedStayIds] = useState<string[]>(() =>
-    JSON.parse(localStorage.getItem('studenthub.savedStays') ?? '[]'),
-  )
+  const [savedStayIds, setSavedStayIds] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('studenthub.savedStays') ?? '[]')
+      return Array.isArray(raw) ? raw.map(String) : []
+    } catch {
+      return []
+    }
+  })
 
   // Room Detail & Booking
   const [detailHostel, setDetailHostel] = useState<Hostel | null>(null)
@@ -75,10 +95,9 @@ export function RoomsView({ user }: { user: User | null }) {
   const [showAdd, setShowAdd] = useState(false)
   const [addError, setAddError] = useState('')
   const [newRoomFiles, setNewRoomFiles] = useState<File[]>([])
+  const [ownerLocation, setOwnerLocation] = useState<LocationFieldsValue>(EMPTY_LOCATION)
   const [newHostel, setNewHostel] = useState({
     name: '',
-    area: '',
-    address: '',
     contactName: user?.name ?? '',
     contactPhone: user?.phone ?? '',
     rent: '',
@@ -123,20 +142,43 @@ export function RoomsView({ user }: { user: User | null }) {
 
   const allBaseHostels = useMemo(() => [...dbHostels, ...DEMO_HOSTELS], [dbHostels])
 
+  const effectiveLocationLabel = useMemo(() => {
+    const parts = [
+      appliedLocationFilter.locality.trim(),
+      appliedLocationFilter.city.trim(),
+    ].filter(Boolean)
+    if (parts.length > 0) return parts.join(', ')
+    if (appliedLocationFilter.address.trim()) return appliedLocationFilter.address.trim()
+    if (appliedLocationFilter.landmark.trim()) return appliedLocationFilter.landmark.trim()
+    if (appliedLocationFilter.pinCode.trim()) return appliedLocationFilter.pinCode.trim()
+    return appliedQuery.trim()
+  }, [appliedLocationFilter, appliedQuery])
+
   const { displayedHostels, generatedForCity } = useMemo(() => {
-    const loc = appliedLocation.trim().toLowerCase()
+    const tokens = [
+      appliedQuery.trim(),
+      appliedLocationFilter.city.trim(),
+      appliedLocationFilter.locality.trim(),
+      appliedLocationFilter.address.trim(),
+      appliedLocationFilter.landmark.trim(),
+      appliedLocationFilter.pinCode.trim(),
+    ]
+      .filter(Boolean)
+      .map((t) => t.toLowerCase())
+
     let pool: Hostel[] = allBaseHostels
     let generatedCity = ''
 
-    if (loc) {
-      const locationMatches = allBaseHostels.filter((h) =>
-        `${h.location ?? ''} ${h.area} ${h.address ?? ''} ${h.name}`.toLowerCase().includes(loc),
-      )
+    if (tokens.length > 0) {
+      const locationMatches = allBaseHostels.filter((h) => {
+        const haystack = `${h.location ?? ''} ${h.area} ${h.address ?? ''} ${h.name}`.toLowerCase()
+        return tokens.every((tok) => haystack.includes(tok))
+      })
       if (locationMatches.length > 0) {
         pool = locationMatches
-      } else {
-        pool = generateCityDemoHostels(appliedLocation)
-        generatedCity = appliedLocation.trim()
+      } else if (effectiveLocationLabel) {
+        pool = generateCityDemoHostels(effectiveLocationLabel)
+        generatedCity = effectiveLocationLabel
       }
     }
 
@@ -155,7 +197,9 @@ export function RoomsView({ user }: { user: User | null }) {
       if (availableOnly && (!h.isAvailable || (h.availableRooms ?? 1) <= 0)) return false
       if (wantedAmenities.length > 0) {
         const avail = (h.amenities ?? []).map((a) => a.toLowerCase())
-        const ok = wantedAmenities.every((w) => avail.some((a) => a.includes(w) || (w === 'food' && a.includes('meal')) || (w === 'meals' && a.includes('food'))))
+        const ok = wantedAmenities.every((w) =>
+          avail.some((a) => a.includes(w) || (w === 'food' && a.includes('meal')) || (w === 'meals' && a.includes('food'))),
+        )
         if (!ok) return false
       }
       return true
@@ -167,13 +211,37 @@ export function RoomsView({ user }: { user: User | null }) {
     else if (sortBy === 'rating_desc') sorted.sort((a, b) => b.rating - a.rating)
 
     return { displayedHostels: sorted, generatedForCity: generatedCity }
-  }, [allBaseHostels, appliedLocation, maxRent, gender, roomType, availableOnly, amenities, sortBy])
+  }, [
+    allBaseHostels,
+    appliedQuery,
+    appliedLocationFilter,
+    effectiveLocationLabel,
+    maxRent,
+    gender,
+    roomType,
+    availableOnly,
+    amenities,
+    sortBy,
+  ])
 
-  const triggerLocationSearch = () => {
-    setAppliedLocation(searchInput.trim())
+  const activeFilterCount = useMemo(() => {
+    let count = 0
+    if (effectiveLocationLabel) count += 1
+    if (maxRent) count += 1
+    if (gender !== 'Any') count += 1
+    if (roomType !== 'all') count += 1
+    if (amenities.trim()) count += 1
+    if (availableOnly) count += 1
+    return count
+  }, [effectiveLocationLabel, maxRent, gender, roomType, amenities, availableOnly])
+
+  const triggerSearch = () => {
+    setAppliedQuery(searchInput.trim())
+    setAppliedLocationFilter({ ...locationFilter })
+    setMobileFiltersOpen(false)
   }
 
-  const openDetail = async (hostel: Hostel, focusBooking = false) => {
+  const openDetail = useCallback(async (hostel: Hostel, focusBooking = false) => {
     setCreatedBooking(null)
     setAvailabilityResult(null)
     setPaymentOutcome(null)
@@ -198,7 +266,19 @@ export function RoomsView({ user }: { user: User | null }) {
         window.scrollTo({ top: 0, behavior: 'smooth' })
       }
     }, 60)
-  }
+  }, [])
+
+  useEffect(() => {
+    if (loading) return
+    const targetId = window.sessionStorage.getItem('studenthub.openHostelId')
+    if (!targetId) return
+    const savedMeta: Record<string, Hostel> = JSON.parse(localStorage.getItem('studenthub.savedStaysMeta') ?? '{}')
+    const match = allBaseHostels.find((h) => String(h.id) === String(targetId)) ?? savedMeta[String(targetId)]
+    window.sessionStorage.removeItem('studenthub.openHostelId')
+    if (match) {
+      void openDetail(match, false)
+    }
+  }, [loading, allBaseHostels, openDetail])
 
   const runAvailabilityCheck = async () => {
     if (!detailHostel) return
@@ -343,6 +423,17 @@ export function RoomsView({ user }: { user: User | null }) {
 
   const addHostel = async () => {
     setAddError('')
+    const areaValue = [ownerLocation.locality.trim(), ownerLocation.city.trim()].filter(Boolean).join(', ')
+    if (!areaValue) {
+      setAddError('Please enter at least City or Locality / Area.')
+      return
+    }
+    const fullAddrParts = [
+      ownerLocation.address.trim() || `${newHostel.name.trim()}, ${areaValue}`,
+      ownerLocation.landmark.trim() ? `Near ${ownerLocation.landmark.trim()}` : '',
+      ownerLocation.pinCode.trim() ? `PIN ${ownerLocation.pinCode.trim()}` : '',
+    ].filter(Boolean)
+
     try {
       const uploadedUrls: string[] = []
       for (const file of newRoomFiles) {
@@ -353,9 +444,9 @@ export function RoomsView({ user }: { user: User | null }) {
 
       await api.createHostel({
         name: newHostel.name.trim(),
-        area: newHostel.area.trim(),
-        location: newHostel.area.trim(),
-        address: newHostel.address.trim() || `${newHostel.name.trim()}, ${newHostel.area.trim()}`,
+        area: areaValue,
+        location: ownerLocation.city.trim() || ownerLocation.locality.trim(),
+        address: fullAddrParts.join(' · '),
         contactName: newHostel.contactName.trim(),
         contactPhone: newHostel.contactPhone.trim(),
         rent: Number(newHostel.rent),
@@ -374,6 +465,7 @@ export function RoomsView({ user }: { user: User | null }) {
       })
       setShowAdd(false)
       setNewRoomFiles([])
+      setOwnerLocation(EMPTY_LOCATION)
       await loadDbHostels()
       notify('Hostel / PG listing added successfully.')
     } catch (err) {
@@ -403,13 +495,14 @@ export function RoomsView({ user }: { user: User | null }) {
   }
 
   const toggleSaveStay = (hostel: Hostel) => {
-    const isRemoving = savedStayIds.includes(hostel.id)
-    const next = isRemoving ? savedStayIds.filter((x) => x !== hostel.id) : [...savedStayIds, hostel.id]
+    const idStr = String(hostel.id)
+    const isRemoving = savedStayIds.includes(idStr)
+    const next = isRemoving ? savedStayIds.filter((x) => x !== idStr) : [...savedStayIds, idStr]
     setSavedStayIds(next)
     localStorage.setItem('studenthub.savedStays', JSON.stringify(next))
     const savedMeta: Record<string, Hostel> = JSON.parse(localStorage.getItem('studenthub.savedStaysMeta') ?? '{}')
-    if (isRemoving) delete savedMeta[hostel.id]
-    else savedMeta[hostel.id] = hostel
+    if (isRemoving) delete savedMeta[idStr]
+    else savedMeta[idStr] = hostel
     localStorage.setItem('studenthub.savedStaysMeta', JSON.stringify(savedMeta))
     notify(isRemoving ? `${hostel.name} removed from saved listings.` : `${hostel.name} saved to your shortlist.`)
   }
@@ -436,19 +529,27 @@ export function RoomsView({ user }: { user: User | null }) {
 
   const clearAllFilters = () => {
     setSearchInput('')
-    setAppliedLocation('')
+    setAppliedQuery('')
+    setLocationFilter(EMPTY_LOCATION)
+    setAppliedLocationFilter(EMPTY_LOCATION)
     setMaxRent('')
     setGender('Any')
     setRoomType('all')
     setAmenities('')
     setAvailableOnly(false)
     setSortBy('recommended')
+    setMobileFiltersOpen(false)
   }
 
   if (loading) {
     return (
       <>
-        <div className="page-header"><h1>Find Rooms &amp; Hostels</h1></div>
+        <div className="page-header">
+          <div>
+            <div className="eyebrow">Find verified student accommodation near your campus.</div>
+            <h1>Find Rooms &amp; Hostels</h1>
+          </div>
+        </div>
         <div className="content-grid">
           {[1, 2, 3].map((i) => (
             <Card key={i}>
@@ -460,30 +561,96 @@ export function RoomsView({ user }: { user: User | null }) {
     )
   }
 
+  const filterFormBody = (
+    <>
+      <div className="filters-header">
+        <h3>Filters</h3>
+        {activeFilterCount > 0 && <Badge appearance="tint" color="informative">{activeFilterCount} active</Badge>}
+      </div>
+
+      <div className="filter-section-block">
+        <span className="filter-section-label">Location</span>
+        <LocationInputGroup
+          value={locationFilter}
+          onChange={setLocationFilter}
+          mode="search"
+          onSubmitSearch={triggerSearch}
+        />
+        <Button appearance="primary" onClick={triggerSearch}>
+          Apply Location
+        </Button>
+      </div>
+
+      <Field label="Max Monthly Rent (₹)">
+        <Input type="number" value={maxRent} onChange={(_, d) => setMaxRent(d.value)} placeholder="12000" />
+      </Field>
+
+      <Field label="Gender Preference">
+        <select className="native-select" value={gender} onChange={(e) => setGender(e.target.value)}>
+          <option value="Any">Any</option>
+          <option value="Boys">Boys</option>
+          <option value="Girls">Girls</option>
+        </select>
+      </Field>
+
+      <Field label="Room Type">
+        <select className="native-select" value={roomType} onChange={(e) => setRoomType(e.target.value)}>
+          <option value="all">All types</option>
+          <option value="Single">Single</option>
+          <option value="Double Sharing">Double Sharing</option>
+          <option value="Triple Sharing">Triple Sharing</option>
+        </select>
+      </Field>
+
+      <Field label="Amenities">
+        <Textarea value={amenities} onChange={(_, d) => setAmenities(d.value)} placeholder="Wi-Fi, Food, Laundry, Parking, Security" />
+      </Field>
+
+      <label className="checkbox-row">
+        <input type="checkbox" checked={availableOnly} onChange={(e) => setAvailableOnly(e.target.checked)} />
+        <span>Available rooms only</span>
+      </label>
+
+      <Button appearance="subtle" onClick={clearAllFilters}>
+        Clear filters
+      </Button>
+    </>
+  )
+
   return (
     <>
       <div className="page-header">
         <div>
-          <div className="eyebrow">{displayedHostels.length} hostels and PG accommodations matching your search</div>
           <h1>Find Rooms &amp; Hostels</h1>
+          <div className="eyebrow">Find verified student accommodation near your campus.</div>
         </div>
-        {canManage && (
-          <Button appearance="primary" onClick={() => setShowAdd((v) => !v)}>
-            {showAdd ? 'Close Form' : 'Add Hostel / PG'}
+        <div className="header-actions-row">
+          <Button
+            className="mobile-filter-trigger"
+            appearance="secondary"
+            icon={<FilterRegular />}
+            onClick={() => setMobileFiltersOpen(true)}
+          >
+            Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
           </Button>
-        )}
+          {canManage && (
+            <Button appearance="primary" onClick={() => setShowAdd((v) => !v)}>
+              {showAdd ? 'Close Form' : 'Add Hostel / PG'}
+            </Button>
+          )}
+        </div>
       </div>
 
       <Card className="room-search-banner">
         <div className="room-search-banner__row">
-          <Field label="Search city, locality, or hostel name" className="room-search-banner__input">
+          <Field label="Search city, locality, hostel or landmark" className="room-search-banner__input">
             <Input
               value={searchInput}
               onChange={(_, d) => setSearchInput(d.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') triggerLocationSearch()
+                if (e.key === 'Enter') triggerSearch()
               }}
-              placeholder="Try Kanpur, Varanasi, Delhi, Lucknow, Gorakhpur, Noida, Mumbai..."
+              placeholder="Search Kanpur, Noida, Delhi, Varanasi, Agra, Bengaluru..."
             />
           </Field>
           <Field label="Sort by">
@@ -499,28 +666,53 @@ export function RoomsView({ user }: { user: User | null }) {
               <option value="rating_desc">Rating: High to Low</option>
             </select>
           </Field>
-          <Button appearance="primary" icon={<SearchRegular />} onClick={triggerLocationSearch}>
+          <Button appearance="primary" icon={<SearchRegular />} onClick={triggerSearch}>
             Search
           </Button>
         </div>
-        <div className="room-search-chips">
-          <span>Popular cities:</span>
-          {['Kanpur', 'Varanasi', 'Delhi', 'Lucknow', 'Gorakhpur', 'Noida', 'Mumbai'].map((city) => (
+
+        <div className="room-search-suggestions">
+          <span>Your selected location:</span>
+          <button
+            type="button"
+            className={`location-suggestion-link ${
+              effectiveLocationLabel.toLowerCase() === selectedLocation.label.split(',')[0].trim().toLowerCase()
+                ? 'location-suggestion-link--active'
+                : ''
+            }`}
+            onClick={() => {
+              const primaryCity = selectedLocation.label.split(',')[0].trim()
+              setSearchInput(primaryCity)
+              setAppliedQuery(primaryCity)
+              setLocationFilter({ ...EMPTY_LOCATION, city: primaryCity })
+              setAppliedLocationFilter({ ...EMPTY_LOCATION, city: primaryCity })
+            }}
+          >
+            <LocationRegular /> Filter near {selectedLocation.label}
+          </button>
+          <button type="button" className="location-suggestion-link" onClick={openLocationModal}>
+            Change
+          </button>
+          <span className="room-search-suggestions__divider">·</span>
+          <span>Popular locations:</span>
+          {OPTIONAL_POPULAR_LOCATIONS.map((city) => (
             <button
               type="button"
               key={city}
-              className={`city-chip ${appliedLocation.toLowerCase() === city.toLowerCase() ? 'active' : ''}`}
+              className={`location-suggestion-link ${effectiveLocationLabel.toLowerCase() === city.toLowerCase() ? 'active' : ''}`}
               onClick={() => {
                 setSearchInput(city)
-                setAppliedLocation(city)
+                setAppliedQuery(city)
+                setLocationFilter({ ...EMPTY_LOCATION, city })
+                setAppliedLocationFilter({ ...EMPTY_LOCATION, city })
               }}
             >
               {city}
             </button>
           ))}
-          {appliedLocation && (
-            <button type="button" className="city-chip" onClick={clearAllFilters}>
-              All Locations ×
+          {effectiveLocationLabel && (
+            <button type="button" className="location-suggestion-link location-suggestion-link--clear" onClick={clearAllFilters}>
+              Clear location ({effectiveLocationLabel}) ×
             </button>
           )}
         </div>
@@ -529,7 +721,7 @@ export function RoomsView({ user }: { user: User | null }) {
       {generatedForCity && (
         <MessageBar intent="info">
           <MessageBarBody>
-            Showing recommended sample PG &amp; hostel listings tailored for <strong>{generatedForCity}</strong>.
+            Showing suitable sample PG &amp; hostel options for <strong>{generatedForCity}</strong>.
           </MessageBarBody>
         </MessageBar>
       )}
@@ -538,6 +730,18 @@ export function RoomsView({ user }: { user: User | null }) {
         <MessageBar intent="error">
           <MessageBarBody>{error}</MessageBarBody>
         </MessageBar>
+      )}
+
+      {mobileFiltersOpen && (
+        <div className="mobile-filter-backdrop" role="dialog" aria-modal="true" aria-label="Room filters" onClick={() => setMobileFiltersOpen(false)}>
+          <div className="mobile-filter-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="mobile-filter-drawer__top">
+              <strong>Filter Accommodations</strong>
+              <Button appearance="subtle" icon={<DismissRegular />} onClick={() => setMobileFiltersOpen(false)}>Close</Button>
+            </div>
+            <div className="mobile-filter-drawer__body">{filterFormBody}</div>
+          </div>
+        </div>
       )}
 
       {detailHostel && (
@@ -554,7 +758,9 @@ export function RoomsView({ user }: { user: User | null }) {
                 <Badge>{detailHostel.genderPreference || 'Any'}</Badge>
               </div>
               <h2>{detailHostel.name}</h2>
-              <span className="eyebrow">{detailHostel.address || detailHostel.area}</span>
+              <span className="eyebrow">
+                {[detailHostel.location || detailHostel.area, detailHostel.address].filter(Boolean).join(' · ')}
+              </span>
             </div>
             <Button appearance="subtle" icon={<DismissRegular />} onClick={() => setDetailHostel(null)}>
               Close
@@ -735,53 +941,22 @@ export function RoomsView({ user }: { user: User | null }) {
       )}
 
       <div className="split-layout">
-        <Card className="filters">
-          <h3>Filters</h3>
-          <Field label="Location / City">
-            <Input
-              value={searchInput}
-              onChange={(_, d) => setSearchInput(d.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') triggerLocationSearch()
-              }}
-              placeholder="Kanpur, Varanasi, Delhi..."
-            />
-          </Field>
-          <Button appearance="primary" onClick={triggerLocationSearch}>Apply Location</Button>
-          <Field label="Max Monthly Rent (₹)"><Input type="number" value={maxRent} onChange={(_, d) => setMaxRent(d.value)} placeholder="12000" /></Field>
-          <Field label="Gender Preference">
-            <select className="native-select" value={gender} onChange={(e) => setGender(e.target.value)}>
-              <option value="Any">Any</option>
-              <option value="Boys">Boys</option>
-              <option value="Girls">Girls</option>
-            </select>
-          </Field>
-          <Field label="Room Type">
-            <select className="native-select" value={roomType} onChange={(e) => setRoomType(e.target.value)}>
-              <option value="all">All types</option>
-              <option value="Single">Single</option>
-              <option value="Double Sharing">Double Sharing</option>
-              <option value="Triple Sharing">Triple Sharing</option>
-            </select>
-          </Field>
-          <Field label="Amenities"><Textarea value={amenities} onChange={(_, d) => setAmenities(d.value)} placeholder="Wi-Fi, Food, Laundry, Parking, Security" /></Field>
-          <label className="checkbox-row">
-            <input type="checkbox" checked={availableOnly} onChange={(e) => setAvailableOnly(e.target.checked)} />
-            <span>Available rooms only</span>
-          </label>
-          <Button appearance="subtle" onClick={clearAllFilters}>
-            Clear filters
-          </Button>
+        <Card className="filters desktop-filters-card">
+          {filterFormBody}
         </Card>
 
         <div>
-          {selectedRooms.length >= 2 && (
-            <div style={{ marginBottom: 12 }}>
-              <Button appearance="primary" onClick={() => void compareSelected()}>
-                Compare {selectedRooms.length} rooms
+          <div className="results-toolbar">
+            <span>
+              <strong>{displayedHostels.length}</strong> {displayedHostels.length === 1 ? 'property' : 'properties'} available
+              {effectiveLocationLabel ? ` in ${effectiveLocationLabel}` : ''}
+            </span>
+            {selectedRooms.length >= 2 && (
+              <Button appearance="primary" size="small" onClick={() => void compareSelected()}>
+                Compare {selectedRooms.length} selected
               </Button>
-            </div>
-          )}
+            )}
+          </div>
 
           {comparisons.length >= 2 && (
             <Card className="comparison-card" style={{ marginBottom: 16 }}>
@@ -811,8 +986,6 @@ export function RoomsView({ user }: { user: User | null }) {
               <h3>Add Hostel / PG Listing</h3>
               <div className="form-grid">
                 <Field label="Property name"><Input value={newHostel.name} onChange={(_, d) => setNewHostel({ ...newHostel, name: d.value })} /></Field>
-                <Field label="Area / Location"><Input value={newHostel.area} onChange={(_, d) => setNewHostel({ ...newHostel, area: d.value })} /></Field>
-                <Field label="Full address"><Input value={newHostel.address} onChange={(_, d) => setNewHostel({ ...newHostel, address: d.value })} /></Field>
                 <Field label="Monthly rent (₹)"><Input type="number" value={newHostel.rent} onChange={(_, d) => setNewHostel({ ...newHostel, rent: d.value })} /></Field>
                 <Field label="Security deposit (₹)"><Input type="number" value={newHostel.securityDeposit} onChange={(_, d) => setNewHostel({ ...newHostel, securityDeposit: d.value })} /></Field>
                 <Field label="Other charges (₹)"><Input type="number" value={newHostel.otherCharges} onChange={(_, d) => setNewHostel({ ...newHostel, otherCharges: d.value })} /></Field>
@@ -838,10 +1011,14 @@ export function RoomsView({ user }: { user: User | null }) {
                 <Field label="Image URL"><Input value={newHostel.imageUrl} onChange={(_, d) => setNewHostel({ ...newHostel, imageUrl: d.value })} /></Field>
                 <Field label="Upload room photos"><input className="native-file" type="file" accept="image/*" multiple onChange={(e) => setNewRoomFiles(Array.from(e.target.files ?? []))} /></Field>
               </div>
+              <div className="owner-location-box">
+                <span className="filter-section-label">Property Location</span>
+                <LocationInputGroup value={ownerLocation} onChange={setOwnerLocation} mode="create" />
+              </div>
               <Field label="Description"><Textarea value={newHostel.description} onChange={(_, d) => setNewHostel({ ...newHostel, description: d.value })} /></Field>
               {addError && <MessageBar intent="error"><MessageBarBody>{addError}</MessageBarBody></MessageBar>}
               <div className="form-actions">
-                <Button appearance="primary" onClick={() => void addHostel()} disabled={!newHostel.name || !newHostel.area || !newHostel.rent}>
+                <Button appearance="primary" onClick={() => void addHostel()} disabled={!newHostel.name || !newHostel.rent}>
                   Publish Property
                 </Button>
                 <Button appearance="subtle" onClick={() => setShowAdd(false)}>Cancel</Button>
@@ -856,56 +1033,92 @@ export function RoomsView({ user }: { user: User | null }) {
               <Button appearance="primary" onClick={clearAllFilters}>Reset Filters</Button>
             </Card>
           ) : (
-            <div className="content-grid">
-              {displayedHostels.map((hostel) => (
-                <Card key={hostel.id}>
-                  <CardPreview>
-                    <img
-                      className="card-image"
-                      src={resolveImageUrl(hostel.image, FALLBACK_ROOM_IMAGE)}
-                      onError={handleImageError(FALLBACK_ROOM_IMAGE)}
-                      alt={hostel.name}
-                    />
-                  </CardPreview>
-                  <CardHeader
-                    header={<strong>{hostel.name}</strong>}
-                    action={
-                      <Badge appearance="tint" color={hostel.isAvailable ? 'success' : 'danger'}>
-                        {hostel.isAvailable ? `${hostel.availableRooms ?? 1} open` : 'Full'}
-                      </Badge>
-                    }
-                  />
-                  <div className="card-copy">
-                    <p>{hostel.address || hostel.location || hostel.area}</p>
-                    <span>{hostel.roomType || 'Shared'} · {hostel.genderPreference || 'Any'}</span>
-                    <strong>₹{hostel.rent.toLocaleString('en-IN')}/month</strong>
-                    <span>Deposit ₹{(hostel.securityDeposit ?? hostel.rent).toLocaleString('en-IN')} · ★ {hostel.rating}</span>
-                    <span>{hostel.amenities?.join(' · ')}</span>
-                  </div>
-                  <CardFooter>
-                    <Button appearance="secondary" onClick={() => void openDetail(hostel, false)}>
-                      View Details
-                    </Button>
-                    <Button appearance="primary" onClick={() => void openDetail(hostel, true)}>
-                      Book Now
-                    </Button>
-                    <Button
-                      appearance={selectedRooms.includes(hostel.id) ? 'primary' : 'secondary'}
-                      onClick={() =>
-                        setSelectedRooms((cur) => (cur.includes(hostel.id) ? cur.filter((id) => id !== hostel.id) : [...cur, hostel.id]))
-                      }
-                    >
-                      {selectedRooms.includes(hostel.id) ? 'Selected' : 'Compare'}
-                    </Button>
-                    <Button
-                      icon={<BookmarkRegular />}
-                      aria-label="Save stay"
-                      appearance={savedStayIds.includes(hostel.id) ? 'primary' : 'secondary'}
-                      onClick={() => toggleSaveStay(hostel)}
-                    />
-                  </CardFooter>
-                </Card>
-              ))}
+            <div className="content-grid property-grid">
+              {displayedHostels.map((hostel) => {
+                const areaLabel = [hostel.area, hostel.location && hostel.location !== hostel.area ? hostel.location : ''].filter(Boolean).join(', ')
+                const hasDistinctAddress = hostel.address && hostel.address.toLowerCase() !== areaLabel.toLowerCase()
+                return (
+                  <Card key={hostel.id} className="property-card">
+                    <CardPreview className="property-card__media">
+                      <img
+                        className="card-image"
+                        src={resolveImageUrl(hostel.image, FALLBACK_ROOM_IMAGE)}
+                        onError={handleImageError(FALLBACK_ROOM_IMAGE)}
+                        alt={hostel.name}
+                      />
+                      <div className="property-card__badges">
+                        {hostel.verified && <span className="overlay-pill overlay-pill--verified">Verified</span>}
+                        <span className={`overlay-pill ${hostel.isAvailable ? 'overlay-pill--open' : 'overlay-pill--full'}`}>
+                          {hostel.isAvailable ? `${hostel.availableRooms ?? 1} rooms left` : 'Full'}
+                        </span>
+                      </div>
+                    </CardPreview>
+
+                    <div className="property-card__body">
+                      <div className="property-card__title-row">
+                        <h3>{hostel.name}</h3>
+                        <span className="property-card__rating">★ {hostel.rating}</span>
+                      </div>
+
+                      <div className="property-card__location">
+                        <LocationRegular />
+                        <div>
+                          <strong>{areaLabel || hostel.area}</strong>
+                          {hasDistinctAddress && <span>{hostel.address}</span>}
+                        </div>
+                      </div>
+
+                      <div className="property-card__specs">
+                        <span>{hostel.roomType || 'Shared'}</span>
+                        <span>·</span>
+                        <span>{hostel.genderPreference || 'Any'}</span>
+                      </div>
+
+                      {hostel.amenities && hostel.amenities.length > 0 && (
+                        <div className="property-card__amenities">
+                          {hostel.amenities.slice(0, 4).map((amenity) => (
+                            <span key={amenity} className="amenity-chip">{amenity}</span>
+                          ))}
+                          {hostel.amenities.length > 4 && (
+                            <span className="amenity-chip">+{hostel.amenities.length - 4}</span>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="property-card__pricing">
+                        <div>
+                          <strong>₹{hostel.rent.toLocaleString('en-IN')}</strong>
+                          <span> / month</span>
+                        </div>
+                        <small>Deposit ₹{(hostel.securityDeposit ?? hostel.rent).toLocaleString('en-IN')}</small>
+                      </div>
+                    </div>
+
+                    <CardFooter className="property-card__footer">
+                      <Button appearance="secondary" onClick={() => void openDetail(hostel, false)}>
+                        View Details
+                      </Button>
+                      <Button appearance="primary" onClick={() => void openDetail(hostel, true)}>
+                        Book Now
+                      </Button>
+                      <Button
+                        appearance={selectedRooms.includes(hostel.id) ? 'primary' : 'subtle'}
+                        onClick={() =>
+                          setSelectedRooms((cur) => (cur.includes(hostel.id) ? cur.filter((id) => id !== hostel.id) : [...cur, hostel.id]))
+                        }
+                      >
+                        {selectedRooms.includes(hostel.id) ? 'Selected' : 'Compare'}
+                      </Button>
+                      <Button
+                        icon={<BookmarkRegular />}
+                        aria-label="Save stay"
+                        appearance={savedStayIds.includes(String(hostel.id)) ? 'primary' : 'subtle'}
+                        onClick={() => toggleSaveStay(hostel)}
+                      />
+                    </CardFooter>
+                  </Card>
+                )
+              })}
             </div>
           )}
         </div>

@@ -4,14 +4,25 @@ import {
   Badge,
   Button,
   Card,
+  CardFooter,
+  CardPreview,
   Field,
   Input,
   MessageBar,
   MessageBarBody,
+  Skeleton,
+  SkeletonItem,
 } from '@fluentui/react-components'
-import { BuildingRegular } from '@fluentui/react-icons'
+import {
+  BookmarkFilled,
+  BuildingRegular,
+  DeleteRegular,
+  LocationRegular,
+  ShoppingBagRegular,
+} from '@fluentui/react-icons'
 import { api } from '../api'
 import { DEMO_HOSTELS } from '../data/demoRooms'
+import { FALLBACK_PRODUCT_IMAGE, FALLBACK_ROOM_IMAGE, handleImageError, resolveImageUrl } from '../utils/time'
 import type {
   AdminStats,
   Hostel,
@@ -122,13 +133,11 @@ export function BookingsPage({ user, navigate }: { user: User | null; navigate: 
       ) : (
         <div className="orders-list">
           {bookings.map((b) => (
-            <Card key={b.id} className="order-history-card">
+            <Card key={b.id} className="order-history-card booking-record-card">
               <div className="order-history-card__top">
                 <div>
-                  <strong>{b.bookingCode} · {b.hostelName}</strong>
-                  <span className="eyebrow">
-                    Room {b.roomNumber} ({b.roomType}) · {b.hostelArea} · Check-in {b.checkInDate} → {b.checkOutDate} ({b.durationMonths} mo)
-                  </span>
+                  <div className="eyebrow">Booking Reference · {b.bookingCode}</div>
+                  <h3 className="booking-card__title">{b.hostelName}</h3>
                 </div>
                 <Badge
                   appearance="tint"
@@ -137,19 +146,28 @@ export function BookingsPage({ user, navigate }: { user: User | null; navigate: 
                   {b.status}
                 </Badge>
               </div>
-              <div className="summary-lines">
-                <div><span>Monthly Rent × {b.durationMonths}</span><strong>₹{(b.monthlyRent * b.durationMonths).toLocaleString('en-IN')}</strong></div>
+
+              <div className="booking-detail-grid">
+                <div><span>Property</span><strong>{b.hostelName} ({b.hostelArea})</strong></div>
+                <div><span>Room</span><strong>Room {b.roomNumber} · {b.roomType}</strong></div>
+                <div><span>Check-in</span><strong>{b.checkInDate}</strong></div>
+                <div><span>Check-out</span><strong>{b.checkOutDate} ({b.durationMonths} mo)</strong></div>
+                <div><span>Monthly Rent</span><strong>₹{b.monthlyRent.toLocaleString('en-IN')}/mo</strong></div>
                 <div><span>Security Deposit</span><strong>₹{b.securityDeposit.toLocaleString('en-IN')}</strong></div>
                 <div><span>Other Charges</span><strong>₹{b.otherCharges.toLocaleString('en-IN')}</strong></div>
-                <div className="summary-total"><span>Total Payable</span><strong>₹{b.totalAmount.toLocaleString('en-IN')}</strong></div>
+                <div><span>Total Payable</span><strong className="booking-total-figure">₹{b.totalAmount.toLocaleString('en-IN')}</strong></div>
+                <div><span>Payment Status</span><strong>{b.payment?.status ?? (b.status === 'Paid' ? 'paid' : 'pending')}</strong></div>
               </div>
-              {b.cancellationReason && <small>Reason: {b.cancellationReason}</small>}
+
+              {b.cancellationReason && <small className="eyebrow">Note: {b.cancellationReason}</small>}
               <div className="order-history-card__bottom">
-                <small>{b.payment?.gatewayPaymentId ? `Transaction: ${b.payment.gatewayPaymentId}` : 'Awaiting verified payment'}</small>
+                <small className="eyebrow">
+                  {b.payment?.gatewayPaymentId ? `Transaction ID: ${b.payment.gatewayPaymentId}` : 'Awaiting verified payment'}
+                </small>
                 <div className="order-actions">
                   {(b.status === 'Confirmed' || b.status === 'Payment Pending') && (
-                    <Button appearance="primary" disabled={busyId === b.id} onClick={() => void handlePay(b)}>
-                      {busyId === b.id ? 'Processing…' : `Pay ₹${b.totalAmount.toLocaleString('en-IN')}`}
+                    <Button appearance="primary" size="large" disabled={busyId === b.id} onClick={() => void handlePay(b)}>
+                      {busyId === b.id ? 'Processing…' : `Complete Payment · ₹${b.totalAmount.toLocaleString('en-IN')}`}
                     </Button>
                   )}
                   {['Pending', 'Confirmed', 'Payment Pending', 'Paid'].includes(b.status) && (
@@ -241,59 +259,346 @@ export function PaymentsPage({ navigate }: { navigate: (path: string) => void })
   )
 }
 
+function readSavedIds(key: string): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) ?? '[]')
+    if (!Array.isArray(raw)) return []
+    return Array.from(new Set(raw.map(String)))
+  } catch {
+    return []
+  }
+}
+
 export function SavedListingsPage({ navigate }: { navigate: (path: string) => void }) {
-  const [savedStayIds] = useState<string[]>(() => JSON.parse(localStorage.getItem('studenthub.savedStays') ?? '[]'))
-  const [savedListingIds] = useState<string[]>(() => JSON.parse(localStorage.getItem('studenthub.savedListings') ?? '[]'))
+  const [savedStayIds, setSavedStayIds] = useState<string[]>(() => readSavedIds('studenthub.savedStays'))
+  const [savedListingIds, setSavedListingIds] = useState<string[]>(() => readSavedIds('studenthub.savedListings'))
   const [hostels, setHostels] = useState<Hostel[]>([])
   const [products, setProducts] = useState<Product[]>([])
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    const savedMeta: Record<string, Hostel> = JSON.parse(localStorage.getItem('studenthub.savedStaysMeta') ?? '{}')
-    void api
-      .listHostels()
-      .then((list) => {
-        const combined = [...list, ...DEMO_HOSTELS, ...Object.values(savedMeta)]
-        const unique = new Map<string, Hostel>()
-        combined.forEach((h) => {
-          if (savedStayIds.includes(h.id) && !unique.has(h.id)) unique.set(h.id, h)
-        })
-        setHostels(Array.from(unique.values()))
+    let active = true
+    const savedStaysMeta: Record<string, Hostel> = (() => {
+      try {
+        return JSON.parse(localStorage.getItem('studenthub.savedStaysMeta') ?? '{}')
+      } catch {
+        return {}
+      }
+    })()
+    const savedListingsMeta: Record<string, Product> = (() => {
+      try {
+        return JSON.parse(localStorage.getItem('studenthub.savedListingsMeta') ?? '{}')
+      } catch {
+        return {}
+      }
+    })()
+
+    void Promise.allSettled([api.listHostels(), api.listProducts()]).then(([hostelRes, productRes]) => {
+      if (!active) return
+
+      const apiHostels = hostelRes.status === 'fulfilled' ? hostelRes.value : []
+      const allHostels = [...apiHostels, ...DEMO_HOSTELS, ...Object.values(savedStaysMeta)]
+      const hostelMap = new Map<string, Hostel>()
+      allHostels.forEach((h) => {
+        const idStr = String(h.id)
+        if (!hostelMap.has(idStr)) hostelMap.set(idStr, h)
       })
-      .catch(() => {
-        const fallback = [...DEMO_HOSTELS, ...Object.values(savedMeta)].filter((h) => savedStayIds.includes(h.id))
-        setHostels(fallback)
+      const resolvedHostels = savedStayIds
+        .map((id) => hostelMap.get(String(id)))
+        .filter((item): item is Hostel => Boolean(item))
+      setHostels(resolvedHostels)
+
+      const apiProducts = productRes.status === 'fulfilled' ? productRes.value : []
+      const allProducts = [...apiProducts, ...Object.values(savedListingsMeta)]
+      const productMap = new Map<string, Product>()
+      allProducts.forEach((p) => {
+        const idStr = String(p.id)
+        if (!productMap.has(idStr)) productMap.set(idStr, p)
       })
-    void api.listProducts().then((list) => setProducts(list.filter((p) => savedListingIds.includes(p.id)))).catch(() => undefined)
+      const resolvedProducts = savedListingIds
+        .map((id) => productMap.get(String(id)))
+        .filter((item): item is Product => Boolean(item))
+      setProducts(resolvedProducts)
+
+      setLoading(false)
+    })
+
+    return () => {
+      active = false
+    }
   }, [savedStayIds, savedListingIds])
+
+  const removeSavedRoom = (hostel: Hostel) => {
+    const idStr = String(hostel.id)
+    const nextIds = savedStayIds.filter((id) => id !== idStr)
+    setSavedStayIds(nextIds)
+    setHostels((cur) => cur.filter((item) => String(item.id) !== idStr))
+    localStorage.setItem('studenthub.savedStays', JSON.stringify(nextIds))
+    try {
+      const meta: Record<string, Hostel> = JSON.parse(localStorage.getItem('studenthub.savedStaysMeta') ?? '{}')
+      delete meta[idStr]
+      localStorage.setItem('studenthub.savedStaysMeta', JSON.stringify(meta))
+    } catch {
+      // ignore storage error
+    }
+    notify(`${hostel.name} removed from Saved Rooms.`)
+  }
+
+  const removeSavedProduct = (product: Product) => {
+    const idStr = String(product.id)
+    const nextIds = savedListingIds.filter((id) => id !== idStr)
+    setSavedListingIds(nextIds)
+    setProducts((cur) => cur.filter((item) => String(item.id) !== idStr))
+    localStorage.setItem('studenthub.savedListings', JSON.stringify(nextIds))
+    try {
+      const meta: Record<string, Product> = JSON.parse(localStorage.getItem('studenthub.savedListingsMeta') ?? '{}')
+      delete meta[idStr]
+      localStorage.setItem('studenthub.savedListingsMeta', JSON.stringify(meta))
+    } catch {
+      // ignore storage error
+    }
+    notify(`${product.title} removed from Saved Essentials.`)
+  }
+
+  const viewSavedRoom = (hostel: Hostel) => {
+    window.sessionStorage.setItem('studenthub.openHostelId', String(hostel.id))
+    navigate('/hostels')
+  }
+
+  const viewSavedProduct = (product: Product) => {
+    window.sessionStorage.setItem('studenthub.openProductId', String(product.id))
+    navigate('/marketplace')
+  }
 
   return (
     <>
       <div className="page-header">
         <div>
-          <div className="eyebrow">Your saved rooms and marketplace items</div>
+          <div className="eyebrow">Your bookmarked rooms and marketplace items</div>
           <h1>Saved Listings</h1>
         </div>
+        <div className="header-actions-row">
+          <Button appearance="secondary" icon={<BuildingRegular />} onClick={() => navigate('/hostels')}>
+            Browse Rooms
+          </Button>
+          <Button appearance="primary" icon={<ShoppingBagRegular />} onClick={() => navigate('/marketplace')}>
+            Browse Marketplace
+          </Button>
+        </div>
       </div>
-      <div className="saved-grid">
-        <Card className="table-card">
-          <div className="section-heading"><h2>Saved Rooms ({hostels.length})</h2><Button size="small" onClick={() => navigate('/hostels')}>Find Rooms</Button></div>
-          {hostels.length === 0 ? <p>No saved rooms yet. Click the bookmark button on any hostel card.</p> : hostels.map((h) => (
-            <div className="history-row" key={h.id}>
-              <div><strong>{h.name}</strong><span>{h.area}</span></div>
-              <b>₹{h.rent.toLocaleString('en-IN')}/mo</b>
+
+      {loading ? (
+        <div className="saved-sections-stack">
+          <div className="content-grid">
+            {[1, 2, 3].map((i) => (
+              <Card key={i}>
+                <Skeleton>
+                  <SkeletonItem size={128} />
+                  <SkeletonItem />
+                  <SkeletonItem />
+                </Skeleton>
+              </Card>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="saved-sections-stack">
+          {/* Saved Rooms Section */}
+          <section className="saved-section" aria-label="Saved rooms">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">Shortlisted accommodations</span>
+                <h2>Saved Rooms ({hostels.length})</h2>
+              </div>
+              <Button appearance="secondary" size="small" onClick={() => navigate('/hostels')}>
+                Find More Rooms
+              </Button>
             </div>
-          ))}
-        </Card>
-        <Card className="table-card">
-          <div className="section-heading"><h2>Saved Essentials ({products.length})</h2><Button size="small" onClick={() => navigate('/marketplace')}>Marketplace</Button></div>
-          {products.length === 0 ? <p>No saved products yet. Click the bookmark button on any product card.</p> : products.map((p) => (
-            <div className="history-row" key={p.id}>
-              <div><strong>{p.title}</strong><span>{p.location}</span></div>
-              <b>₹{p.price.toLocaleString('en-IN')}</b>
+
+            {hostels.length === 0 ? (
+              <Card className="empty-state">
+                <BuildingRegular />
+                <h3>No saved rooms yet</h3>
+                <p>Click the bookmark button on any hostel or PG card to save it here for quick comparison.</p>
+                <Button appearance="primary" onClick={() => navigate('/hostels')}>
+                  Explore Rooms
+                </Button>
+              </Card>
+            ) : (
+              <div className="saved-cards-grid">
+                {hostels.map((h) => {
+                  const areaLabel = [h.location || h.area, h.address && h.address !== h.area ? h.address : '']
+                    .filter(Boolean)
+                    .join(' · ')
+                  return (
+                    <Card key={h.id} className="saved-item-card">
+                      <CardPreview className="saved-item-card__media">
+                        <img
+                          src={resolveImageUrl(h.image, FALLBACK_ROOM_IMAGE)}
+                          onError={handleImageError(FALLBACK_ROOM_IMAGE)}
+                          alt={h.name}
+                        />
+                        <div className="saved-item-card__badges">
+                          <span className="saved-status-pill">
+                            <BookmarkFilled /> Saved
+                          </span>
+                          {h.verified && <span className="overlay-pill overlay-pill--verified">Verified</span>}
+                        </div>
+                      </CardPreview>
+
+                      <div className="saved-item-card__body">
+                        <div className="saved-item-card__title-row">
+                          <h3>{h.name}</h3>
+                          <span className="property-card__rating">★ {(h.rating ?? 4.6).toFixed(1)}</span>
+                        </div>
+
+                        <div className="saved-item-card__location">
+                          <LocationRegular />
+                          <span>{areaLabel || h.area}</span>
+                        </div>
+
+                        <div className="saved-item-card__specs">
+                          <span>{h.roomType || 'Shared Room'}</span>
+                          <span>·</span>
+                          <span>{h.genderPreference || 'Any'}</span>
+                          {typeof h.availableRooms === 'number' && (
+                            <>
+                              <span>·</span>
+                              <span>{h.availableRooms} available</span>
+                            </>
+                          )}
+                        </div>
+
+                        {h.amenities && h.amenities.length > 0 && (
+                          <div className="property-card__amenities">
+                            {h.amenities.slice(0, 3).map((amenity) => (
+                              <span key={amenity} className="amenity-chip">
+                                {amenity}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="saved-item-card__price-row">
+                          <div>
+                            <strong>₹{h.rent.toLocaleString('en-IN')}</strong>
+                            <span> / month</span>
+                          </div>
+                          {h.securityDeposit !== undefined && (
+                            <small>Deposit ₹{h.securityDeposit.toLocaleString('en-IN')}</small>
+                          )}
+                        </div>
+                      </div>
+
+                      <CardFooter className="saved-item-card__footer">
+                        <Button appearance="primary" onClick={() => viewSavedRoom(h)}>
+                          View Details
+                        </Button>
+                        <Button
+                          appearance="subtle"
+                          icon={<DeleteRegular />}
+                          onClick={() => removeSavedRoom(h)}
+                        >
+                          Remove from Saved
+                        </Button>
+                      </CardFooter>
+                    </Card>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Saved Essentials Section */}
+          <section className="saved-section" aria-label="Saved essentials">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">Shortlisted marketplace items</span>
+                <h2>Saved Essentials ({products.length})</h2>
+              </div>
+              <Button appearance="secondary" size="small" onClick={() => navigate('/marketplace')}>
+                Explore Marketplace
+              </Button>
             </div>
-          ))}
-        </Card>
-      </div>
+
+            {products.length === 0 ? (
+              <Card className="empty-state">
+                <ShoppingBagRegular />
+                <h3>No saved products yet</h3>
+                <p>Click the bookmark button on any marketplace item to keep track of books, electronics, or essentials.</p>
+                <Button appearance="primary" onClick={() => navigate('/marketplace')}>
+                  Browse Marketplace
+                </Button>
+              </Card>
+            ) : (
+              <div className="saved-cards-grid">
+                {products.map((p) => (
+                  <Card key={p.id} className="saved-item-card">
+                    <CardPreview className="saved-item-card__media">
+                      <img
+                        src={resolveImageUrl(p.image, FALLBACK_PRODUCT_IMAGE)}
+                        onError={handleImageError(FALLBACK_PRODUCT_IMAGE)}
+                        alt={p.title}
+                      />
+                      <div className="saved-item-card__badges">
+                        <span className="saved-status-pill">
+                          <BookmarkFilled /> Saved
+                        </span>
+                        <Badge appearance="filled" color={p.inStock ? 'success' : 'danger'}>
+                          {p.inStock ? `${p.stock} in stock` : 'Out of stock'}
+                        </Badge>
+                      </div>
+                    </CardPreview>
+
+                    <div className="saved-item-card__body">
+                      <div className="saved-item-card__title-row">
+                        <h3>{p.title}</h3>
+                        <span className="property-card__rating">★ {(p.rating ?? 4.5).toFixed(1)}</span>
+                      </div>
+
+                      <div className="saved-item-card__specs">
+                        <span>Seller: {p.contactName ?? p.seller}</span>
+                        <span>·</span>
+                        <span>{p.condition}</span>
+                        {p.location && (
+                          <>
+                            <span>·</span>
+                            <span>{p.location}</span>
+                          </>
+                        )}
+                      </div>
+
+                      <p className="saved-item-card__desc">
+                        {p.description || `${p.category} listing in ${p.location || 'Campus Store'}.`}
+                      </p>
+
+                      <div className="saved-item-card__price-row">
+                        <div>
+                          <strong>₹{p.price.toLocaleString('en-IN')}</strong>
+                          <span> · {p.category}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <CardFooter className="saved-item-card__footer">
+                      <Button appearance="primary" onClick={() => viewSavedProduct(p)}>
+                        View Product
+                      </Button>
+                      <Button
+                        appearance="subtle"
+                        icon={<DeleteRegular />}
+                        onClick={() => removeSavedProduct(p)}
+                      >
+                        Remove from Saved
+                      </Button>
+                    </CardFooter>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
     </>
   )
 }
@@ -321,27 +626,32 @@ export function ProfilePage({ user, onUpdated }: { user: User | null; onUpdated:
     <>
       <div className="page-header">
         <div>
-          <div className="eyebrow">Account details and preferences</div>
-          <h1>Profile</h1>
+          <h1>Account Settings &amp; Profile</h1>
+          <div className="eyebrow">Manage your StudentHub identity, contact number, and academic department.</div>
         </div>
       </div>
-      <Card className="utility-feature">
-        <div className="person-row">
-          <Avatar name={user?.name ?? 'User'} size={48} />
+      <Card className="profile-settings-card">
+        <div className="profile-header">
+          <Avatar name={user?.name ?? 'User'} size={56} />
           <div>
-            <strong>{user?.email}</strong>
+            <h3>{user?.name ?? 'Student'}</h3>
+            <div className="eyebrow">{user?.email}</div>
             <div className="profile-role-row">
-              <span>Role:</span>
+              <span>Account role:</span>
               <Badge appearance="tint" color="informative">{user?.role}</Badge>
             </div>
           </div>
         </div>
-        <Field label="Full Name"><Input value={name} onChange={(_, d) => setName(d.value)} /></Field>
-        <Field label="Phone"><Input value={phone} onChange={(_, d) => setPhone(d.value)} placeholder="+91 98765 43210" /></Field>
-        <Field label="Course / Department"><Input value={course} onChange={(_, d) => setCourse(d.value)} placeholder="B.Tech CSE" /></Field>
-        <Button appearance="primary" disabled={busy || name.trim().length < 2} onClick={() => void save()}>
-          {busy ? 'Saving…' : 'Save Profile'}
-        </Button>
+        <div className="profile-form-grid">
+          <Field label="Full Name"><Input value={name} onChange={(_, d) => setName(d.value)} /></Field>
+          <Field label="Phone"><Input value={phone} onChange={(_, d) => setPhone(d.value)} placeholder="+91 98765 43210" /></Field>
+          <Field label="Course / Department" className="profile-form-grid__wide"><Input value={course} onChange={(_, d) => setCourse(d.value)} placeholder="B.Tech CSE" /></Field>
+        </div>
+        <div className="profile-actions">
+          <Button appearance="primary" disabled={busy || name.trim().length < 2} onClick={() => void save()}>
+            {busy ? 'Saving…' : 'Save Profile'}
+          </Button>
+        </div>
       </Card>
     </>
   )
