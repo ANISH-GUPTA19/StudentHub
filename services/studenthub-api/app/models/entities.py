@@ -20,6 +20,10 @@ class RoommateProfile(Base):
     study: Mapped[str] = mapped_column(String(64), default="")
     diet: Mapped[str] = mapped_column(String(64), default="")
     hobbies: Mapped[str] = mapped_column(String(500), default="")
+    cleanliness: Mapped[str] = mapped_column(String(64), default="Clean")
+    lifestyle: Mapped[str] = mapped_column(String(255), default="")
+    preferred_location: Mapped[str] = mapped_column(String(160), default="")
+    bio: Mapped[str] = mapped_column(String(500), default="")
 
 
 class RoommateGroup(Base):
@@ -116,6 +120,15 @@ class MessPlan(Base):
     time: Mapped[str] = mapped_column(String(64))
     price: Mapped[float] = mapped_column(Float)
     image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    area: Mapped[str] = mapped_column(String(160), default="North Campus")
+    location: Mapped[str] = mapped_column(String(160), default="North Campus")
+    city: Mapped[str] = mapped_column(String(120), default="")
+    diet_type: Mapped[str] = mapped_column(String(32), default="Vegetarian")
+    monthly_cost: Mapped[float] = mapped_column(Float, default=2800.0)
+    meal_options: Mapped[str] = mapped_column(String(255), default="Breakfast|Lunch|Dinner")
+    distance_km: Mapped[float] = mapped_column(Float, default=0.8)
+    rating: Mapped[float] = mapped_column(Float, default=4.5)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
 class BookingRequest(Base):
@@ -265,6 +278,12 @@ class Hostel(Base):
     available_rooms: Mapped[int] = mapped_column(Integer, default=2)
     is_available: Mapped[bool] = mapped_column(Boolean, default=True)
     description: Mapped[str] = mapped_column(String(2000), default="")
+    city: Mapped[str] = mapped_column(String(120), default="", index=True)
+    campus_landmark: Mapped[str] = mapped_column(String(160), default="")
+    distance_km: Mapped[float] = mapped_column(Float, default=1.5)
+    safety_score: Mapped[int] = mapped_column(Integer, default=80)
+    safety_features: Mapped[str] = mapped_column(String(500), default="")
+    transport_cost: Mapped[float] = mapped_column(Float, default=1200.0)
 
     rooms: Mapped[list["Room"]] = relationship("Room", back_populates="hostel", cascade="all, delete-orphan")
     images: Mapped[list["RoomImage"]] = relationship("RoomImage", back_populates="hostel", cascade="all, delete-orphan")
@@ -337,3 +356,13 @@ class Notification(Base):
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     link: Mapped[str] = mapped_column(String(160), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AIChatSession(Base):
+    __tablename__ = "ai_chat_sessions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    session_key: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    context_json: Mapped[str] = mapped_column(String(4000), default="{}")
+    history_json: Mapped[str] = mapped_column(String(8000), default="[]")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

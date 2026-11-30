@@ -112,12 +112,22 @@ export interface Roommate {
   course: string
   budget: string
   match: number
+  compatibilityScore?: number
   preferences?: string[]
   avatar?: string
   sleep?: string
   study?: string
   diet?: string
+  cleanliness?: string
+  preferredLocation?: string
   hobbies?: string[]
+  sharedInterests?: string[]
+  lifestyleCompatibility?: string
+  budgetCompatibility?: string
+  studyCompatibility?: string
+  reasons?: string[]
+  disagreements?: string[]
+  explanation?: string
 }
 
 export interface RoomComparison {
@@ -304,14 +314,120 @@ export interface AdminStats {
 
 export interface LivingCombination {
   id: string
-  room: { id: string; name: string; area: string; rent: number; amenities: string[]; verified: boolean; image?: string }
-  roommate: { id: string; name: string; match: number; course: string }
-  mess: { name: string; monthlyCost: number; status: string }
+  room: {
+    id: string
+    roomId?: string | null
+    roomNumber?: string
+    roomType?: string
+    name: string
+    area: string
+    city?: string
+    campusLandmark?: string
+    distanceKm?: number
+    rent: number
+    amenities: string[]
+    verified: boolean
+    safetyFeatures?: string[]
+    image?: string
+  }
+  roommate: {
+    id: string
+    name: string
+    match: number
+    course: string
+    hobbies?: string[]
+    diet?: string
+    sleep?: string
+    reasons?: string[]
+  }
+  mess: {
+    id?: string
+    name: string
+    monthlyCost: number
+    dietType?: string
+    mealOptions?: string[]
+    distanceKm?: number
+    status: string
+  }
   monthlyCost: { room: number; mess: number; transport: number; essentials: number; total: number }
+  remainingBudget?: number | null
+  overBudgetBy?: number
   safetyScore: number
+  foodScore?: number
+  locationScore?: number
   freshness: string
   availability: string
   decisionScore: number
+  scoreBreakdown?: {
+    budget: number
+    location: number
+    roomQuality: number
+    roommate: number
+    safety: number
+    food: number
+  }
+  whySelected?: string[]
+}
+
+export interface AIChatRoomResult {
+  id: string
+  hostelId: string
+  roomId?: string | null
+  roomNumber: string
+  name: string
+  roomType: string
+  monthlyRent: number
+  location: string
+  area: string
+  campusLandmark: string
+  distanceKm: number
+  amenities: string[]
+  availability: string
+  isAvailable: boolean
+  rating: number
+  verified: boolean
+  safetyScore: number
+  safetyFeatures: string[]
+  whyMatches: string[]
+  differences?: string[]
+  matchScore: number
+}
+
+export interface AIChatMessResult {
+  id: string
+  name: string
+  meal: string
+  menu: string
+  time: string
+  monthlyCost: number
+  perMealPrice: number
+  location: string
+  distanceKm: number
+  mealOptions: string[]
+  dietType: string
+  rating: number
+  reviews: { rating: number; comment: string }[]
+  whyMatches: string[]
+  differences?: string[]
+  matchScore: number
+}
+
+export interface AIChatResponse {
+  reply: string
+  conversationId: string
+  intent: string
+  aiMode: string
+  extractedRequirements: Record<string, unknown>
+  context: Record<string, unknown>
+  weightsUsed?: Record<string, number> | null
+  rooms: AIChatRoomResult[]
+  roommates: Roommate[]
+  messOptions: AIChatMessResult[]
+  combinations: LivingCombination[]
+  products: Product[]
+  alternatives: Record<string, unknown>[]
+  warnings: string[]
+  suggestions: string[]
 }
 
 export interface Conversation {

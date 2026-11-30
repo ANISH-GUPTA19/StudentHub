@@ -70,3 +70,15 @@ def require_roles(*allowed_roles: str):
         return user
 
     return dependency
+
+
+def optional_user(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict | None:
+    if not authorization or not authorization.startswith("Bearer "):
+        return None
+    try:
+        return require_user(authorization=authorization, db=db)
+    except HTTPException:
+        return None

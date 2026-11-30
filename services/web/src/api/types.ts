@@ -1,5 +1,6 @@
 import type {
   AdminStats,
+  AIChatResponse,
   Cart,
   Conversation,
   Hostel,
@@ -140,11 +141,11 @@ export interface ApiClient {
   toggleAdminProduct(productId: string): Promise<{ id: string; isActive: boolean }>
 
   // Existing student features
-  aiChat(message: string): Promise<string>
+  aiChat(input: string | { message: string; conversationId?: string; reset?: boolean; activeLocation?: string }): Promise<AIChatResponse>
   compareRooms(ids: string[]): Promise<{ rooms: RoomComparison[]; recommendation: { cheapest: string | null; safest: string | null } }>
-  listRoommates(filters?: { course?: string; budgetMax?: number; preference?: string; sleep?: string; study?: string; diet?: string; hobby?: string }): Promise<Roommate[]>
-  getRoommateProfile(): Promise<{ course: string; budget: number; sleep: string; study: string; diet: string; hobbies: string }>
-  saveRoommateProfile(input: { course: string; budget: number; sleep: string; study: string; diet: string; hobbies: string }): Promise<void>
+  listRoommates(filters?: { course?: string; budgetMax?: number; preference?: string; sleep?: string; study?: string; diet?: string; hobby?: string; cleanliness?: string; location?: string }): Promise<Roommate[]>
+  getRoommateProfile(): Promise<{ course: string; budget: number; sleep: string; study: string; diet: string; hobbies: string; cleanliness?: string; lifestyle?: string; preferredLocation?: string; bio?: string }>
+  saveRoommateProfile(input: { course: string; budget: number; sleep: string; study: string; diet: string; hobbies: string; cleanliness?: string; lifestyle?: string; preferredLocation?: string; bio?: string }): Promise<void>
   getRoommateCandidates(): Promise<{ id: string; name: string; email: string; course: string; budget: number; sleep: string; study: string; diet: string; hobbies: string[]; compatibility: number; disagreements: string[] }[]>
   getMessMenu(): Promise<Meal[]>
   listListings(): Promise<Listing[]>
@@ -162,7 +163,24 @@ export interface ApiClient {
   updateOwnerRequest(requestId: string, status: 'pending' | 'approved' | 'declined'): Promise<void>
   listConversations(): Promise<Conversation[]>
   submitReport(targetType: string, targetId: string, reason: string): Promise<{ reportId: string }>
-  getCombinations(maxMonthlyCost?: number): Promise<{ combinations: LivingCombination[]; status: Record<string, string> }>
+  getCombinations(input?: number | {
+    maxMonthlyCost?: number
+    strictBudget?: boolean
+    location?: string
+    priority?: string
+    diet?: string
+    hobbies?: string
+    sleep?: string
+    study?: string
+    amenities?: string
+    roomType?: string
+  }): Promise<{
+    combinations: LivingCombination[]
+    alternatives?: LivingCombination[]
+    weightsUsed?: Record<string, number>
+    explanation?: string
+    status: Record<string, string>
+  }>
   submitFeedback(input: { category: string; rating: number; comment?: string }): Promise<void>
   listFeedback(category?: string): Promise<{ id: string; rating: number; category: string; comment: string }[]>
   listExpenses(): Promise<{ id: string; title: string; amount: number; category: string }[]>

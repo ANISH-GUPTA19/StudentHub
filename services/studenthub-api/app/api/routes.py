@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.core.auth import create_token, hash_password, require_user, verify_password
+from app.core.auth import create_token, hash_password, optional_user, require_user, verify_password
 from app.core.config import load_config
 from app.core.database import get_db
 from app.models.entities import (
@@ -43,15 +43,16 @@ from app.schemas.contracts import (
     SupportRequestCreate,
     UploadRequest,
 )
+from app.services.ai_engine import run_ai_chat
 from app.services.providers import BlobStorageProvider, OpenAIProvider
+from app.services.recommendation_engine import (
+    calculate_combinations,
+    search_mess,
+    search_roommates,
+    split_pipe_or_comma,
+)
 
 router = APIRouter(prefix="/api")
-
-ROOMMATES = [
-    {"id": "r1", "name": "Aarav Singh", "course": "Computer Science", "budget": "7000-9000", "match": 94, "preferences": ["Clean", "Early riser", "Quiet study"], "sleep": "Early riser", "study": "Quiet study", "diet": "Vegetarian", "hobbies": ["Reading", "Chess"], "avatar": ""},
-    {"id": "r2", "name": "Meera Patel", "course": "Business Analytics", "budget": "6000-8500", "match": 88, "preferences": ["Vegetarian", "Night owl", "Gym"], "sleep": "Night owl", "study": "Group study", "diet": "Vegetarian", "hobbies": ["Gym", "Music"], "avatar": ""},
-    {"id": "r3", "name": "Kabir Khan", "course": "Mechanical Engineering", "budget": "8000-10000", "match": 82, "preferences": ["Shared kitchen", "Clean", "Sports"], "sleep": "Flexible", "study": "Quiet study", "diet": "Vegetarian", "hobbies": ["Cricket", "Gaming"], "avatar": ""},
-]
 
 
 @router.get("/health")
@@ -121,7 +122,8 @@ def compare_hostels(ids: str, db: Session = Depends(get_db)):
     comparisons = []
     for row in rows:
         amenities = [item.strip() for item in (row.amenities or "").split("|") if item.strip()]
-        safety_score = min(100, round(row.rating * 18 + (12 if "Security" in amenities else 0)))
+        safety_features = [item.strip() for item in (row.safety_features or "").split("|") if item.strip()]
+        safety_score = row.safety_score if row.safety_score else min(100, round(row.rating * 18 + (12 if "Security" in amenities else 0)))
         value_score = min(100, round((len(amenities) * 12) + max(0, 100 - (row.rent / 100))))
         comparisons.append(
             {
@@ -130,8 +132,10 @@ def compare_hostels(ids: str, db: Session = Depends(get_db)):
                 "area": row.area,
                 "rent": row.rent,
                 "rating": row.rating,
+                "distanceKm": row.distance_km,
                 "amenities": amenities,
                 "safetyScore": safety_score,
+                "safetyFeatures": safety_features,
                 "valueScore": value_score,
                 "image": row.image_url,
             }
@@ -165,72 +169,106 @@ async def upload_image(file: UploadFile = File(...), _user: dict = Depends(requi
 
 
 @router.get("/decision/combinations")
-def combination_recommendations(max_monthly_cost: float | None = None, db: Session = Depends(get_db)):
-    rooms = db.query(Hostel).filter(Hostel.verified == True).order_by(Hostel.rating.desc()).all()
-    mess_monthly = 2800
-    transport_monthly = 1800
-    essentials_monthly = 2200
-    combinations = []
-    for room in rooms:
-        monthly_total = room.rent + mess_monthly + transport_monthly + essentials_monthly
-        if max_monthly_cost and monthly_total > max_monthly_cost:
-            continue
-        amenities = [item.strip() for item in (room.amenities or "").split("|") if item.strip()]
-        safety_score = min(100, round(room.rating * 18 + (12 if "Security" in amenities else 0)))
-        roommate = max(ROOMMATES, key=lambda item: item["match"])
-        score = round((room.rating / 5 * 35) + (safety_score * 0.35) + (roommate["match"] * 0.30))
-        combinations.append(
-            {
-                "id": f"combo-{room.id}",
-                "room": {"id": str(room.id), "name": room.name, "area": room.area, "rent": room.rent, "amenities": amenities, "verified": room.verified, "image": room.image_url},
-                "roommate": {"id": roommate["id"], "name": roommate["name"], "match": roommate["match"], "course": roommate["course"]},
-                "mess": {"name": "North Campus Mess", "monthlyCost": mess_monthly, "status": "Approved"},
-                "monthlyCost": {"room": room.rent, "mess": mess_monthly, "transport": transport_monthly, "essentials": essentials_monthly, "total": monthly_total},
-                "safetyScore": safety_score,
-                "freshness": "Updated today",
-                "availability": "Available" if room.is_available and room.available_rooms > 0 else "Waitlist",
-                "decisionScore": score,
-            }
-        )
-    combinations.sort(key=lambda item: item["decisionScore"], reverse=True)
-    return {"combinations": combinations, "status": {"collegeVerification": "Live in MVP", "payments": "Razorpay gateway", "ai": "Rule-based MVP"}}
+def combination_recommendations(
+    max_monthly_cost: float | None = None,
+    strict_budget: bool = True,
+    location: str | None = None,
+    hobbies: str | None = None,
+    sleep: str | None = None,
+    study: str | None = None,
+    diet: str | None = None,
+    cleanliness: str | None = None,
+    amenities: str | None = None,
+    room_type: str | None = None,
+    gender: str | None = None,
+    priority: str | None = None,
+    _user: dict | None = Depends(optional_user),
+    db: Session = Depends(get_db),
+):
+    config = load_config()
+    ai_provider = OpenAIProvider(
+        endpoint=config.azure_openai_endpoint,
+        api_key=config.azure_openai_api_key,
+        deployment=config.azure_openai_deployment,
+        openai_api_key=config.openai_api_key,
+        openai_model=config.openai_model,
+    )
+    result = calculate_combinations(
+        db,
+        max_monthly_cost=max_monthly_cost,
+        strict_budget=strict_budget,
+        location=location,
+        hobbies=split_pipe_or_comma(hobbies) if hobbies else None,
+        sleep=sleep,
+        study=study,
+        diet=diet,
+        cleanliness=cleanliness,
+        amenities=split_pipe_or_comma(amenities) if amenities else None,
+        room_type=room_type,
+        gender=gender,
+        priorities=split_pipe_or_comma(priority) if priority else None,
+        current_user_id=int(_user["sub"]) if _user else None,
+    )
+    return {
+        "combinations": result["combinations"],
+        "alternatives": result["alternatives"],
+        "weightsUsed": result["weightsUsed"],
+        "explanation": result["explanation"],
+        "status": {
+            "collegeVerification": "Live in MVP",
+            "payments": "Razorpay gateway",
+            "ai": ai_provider.mode_label,
+        },
+    }
 
 
 @router.get("/roommates/matches")
-async def roommates(course: str | None = None, budget_max: int | None = None, preference: str | None = None, sleep: str | None = None, study: str | None = None, diet: str | None = None, hobby: str | None = None, _user: dict = Depends(require_user)):
-    ai = OpenAIProvider(load_config().azure_openai_endpoint)
-    matches = ROOMMATES.copy()
-    if course:
-        matches = [item for item in matches if course.lower() in item["course"].lower()]
-    if budget_max:
-        matches = [item for item in matches if budget_max >= int(item["budget"].split("-")[1])]
-    if preference:
-        matches = [item for item in matches if preference.lower() in " ".join(item["preferences"]).lower()]
-    if sleep:
-        matches = [item for item in matches if sleep.lower() in item["sleep"].lower() or item["sleep"].lower() == "flexible"]
-    if study:
-        matches = [item for item in matches if study.lower() in item["study"].lower() or item["study"].lower() == "quiet study"]
-    if diet:
-        matches = [item for item in matches if diet.lower() in item["diet"].lower()]
-    if hobby:
-        matches = [item for item in matches if any(hobby.lower() in value.lower() for value in item["hobbies"])]
-    result = []
-    requested_sleep = sleep or ""
-    requested_study = study or ""
-    requested_diet = diet or ""
-    requested_hobby = hobby or ""
-    for item in matches:
-        score = item["match"]
-        if requested_sleep and requested_sleep.lower() in item["sleep"].lower():
-            score += 2
-        if requested_study and requested_study.lower() in item["study"].lower():
-            score += 2
-        if requested_diet and requested_diet.lower() in item["diet"].lower():
-            score += 2
-        if requested_hobby and any(requested_hobby.lower() in value.lower() for value in item["hobbies"]):
-            score += 2
-        result.append({**item, "budget": "₹" + item["budget"].replace("-", "–₹"), "match": min(score, 100), "explanation": await ai.explain_match(item["name"])})
-    return {"matches": result}
+async def roommates(
+    course: str | None = None,
+    budget_max: int | None = None,
+    preference: str | None = None,
+    sleep: str | None = None,
+    study: str | None = None,
+    diet: str | None = None,
+    hobby: str | None = None,
+    cleanliness: str | None = None,
+    location: str | None = None,
+    _user: dict = Depends(require_user),
+    db: Session = Depends(get_db),
+):
+    config = load_config()
+    ai = OpenAIProvider(
+        endpoint=config.azure_openai_endpoint,
+        api_key=config.azure_openai_api_key,
+        deployment=config.azure_openai_deployment,
+        openai_api_key=config.openai_api_key,
+        openai_model=config.openai_model,
+    )
+    res = search_roommates(
+        db,
+        current_user_id=int(_user["sub"]),
+        hobbies=split_pipe_or_comma(hobby) if hobby else None,
+        sleep=sleep,
+        study=study,
+        diet=diet,
+        cleanliness=cleanliness,
+        budget_max=budget_max,
+        location=location,
+        course=course,
+        preference=preference,
+        limit=20,
+    )
+    enriched = []
+    for item in res["matches"]:
+        item_copy = dict(item)
+        item_copy["explanation"] = await ai.explain_match(
+            item["name"],
+            shared_interests=item["sharedInterests"],
+            reasons=item["reasons"],
+            compatibility=item["compatibilityScore"],
+        )
+        enriched.append(item_copy)
+    return {"matches": enriched, "alternatives": res["alternatives"]}
 
 
 @router.put("/roommate-profile")
@@ -246,52 +284,85 @@ def save_roommate_profile(body: RoommateProfileRequest, _user: dict = Depends(re
     profile.study = body.study
     profile.diet = body.diet
     profile.hobbies = body.hobbies
+    profile.cleanliness = body.cleanliness
+    profile.lifestyle = body.lifestyle
+    profile.preferred_location = body.preferredLocation
+    profile.bio = body.bio
     db.commit()
     db.refresh(profile)
-    return {"profile": {"course": profile.course, "budget": profile.budget, "sleep": profile.sleep, "study": profile.study, "diet": profile.diet, "hobbies": profile.hobbies}}
+    return {
+        "profile": {
+            "course": profile.course,
+            "budget": profile.budget,
+            "sleep": profile.sleep,
+            "study": profile.study,
+            "diet": profile.diet,
+            "hobbies": profile.hobbies,
+            "cleanliness": profile.cleanliness,
+            "lifestyle": profile.lifestyle,
+            "preferredLocation": profile.preferred_location,
+            "bio": profile.bio,
+        }
+    }
 
 
 @router.get("/roommate-profile")
 def get_roommate_profile(_user: dict = Depends(require_user), db: Session = Depends(get_db)):
     profile = db.query(RoommateProfile).filter(RoommateProfile.user_id == int(_user["sub"])).first()
     if not profile:
-        return {"profile": {"course": "", "budget": 0, "sleep": "", "study": "", "diet": "", "hobbies": ""}}
-    return {"profile": {"course": profile.course, "budget": profile.budget, "sleep": profile.sleep, "study": profile.study, "diet": profile.diet, "hobbies": profile.hobbies}}
+        return {
+            "profile": {
+                "course": "",
+                "budget": 0,
+                "sleep": "",
+                "study": "",
+                "diet": "",
+                "hobbies": "",
+                "cleanliness": "Clean",
+                "lifestyle": "",
+                "preferredLocation": "",
+                "bio": "",
+            }
+        }
+    return {
+        "profile": {
+            "course": profile.course,
+            "budget": profile.budget,
+            "sleep": profile.sleep,
+            "study": profile.study,
+            "diet": profile.diet,
+            "hobbies": profile.hobbies,
+            "cleanliness": profile.cleanliness,
+            "lifestyle": profile.lifestyle,
+            "preferredLocation": profile.preferred_location,
+            "bio": profile.bio,
+        }
+    }
 
 
 @router.get("/roommate-candidates")
 def roommate_candidates(_user: dict = Depends(require_user), db: Session = Depends(get_db)):
-    current_id = int(_user["sub"])
-    current = db.query(RoommateProfile).filter(RoommateProfile.user_id == current_id).first()
-    users = db.query(User).filter(User.id != current_id).all()
-    candidates = []
-    for user in users:
-        profile = db.query(RoommateProfile).filter(RoommateProfile.user_id == user.id).first()
-        if not profile:
-            profile = RoommateProfile(user_id=user.id)
-        matches = 0
-        disagreements = []
-        if current:
-            if current.sleep and profile.sleep:
-                matches += 25 if current.sleep.lower() == profile.sleep.lower() or "flexible" in (current.sleep.lower(), profile.sleep.lower()) else 0
-                if current.sleep.lower() != profile.sleep.lower() and "flexible" not in (current.sleep.lower(), profile.sleep.lower()):
-                    disagreements.append("Sleep schedule")
-            if current.study and profile.study:
-                matches += 25 if current.study.lower() == profile.study.lower() else 0
-                if current.study.lower() != profile.study.lower():
-                    disagreements.append("Study style")
-            if current.diet and profile.diet:
-                matches += 25 if current.diet.lower() == profile.diet.lower() else 0
-                if current.diet.lower() != profile.diet.lower():
-                    disagreements.append("Diet")
-            shared_hobbies = set(value.strip().lower() for value in current.hobbies.split(",") if value.strip()) & set(value.strip().lower() for value in profile.hobbies.split(",") if value.strip())
-            matches += 25 if shared_hobbies else 0
-            if not shared_hobbies and current.hobbies and profile.hobbies:
-                disagreements.append("Hobbies")
-            if current.budget and profile.budget:
-                matches += 15 if abs(current.budget - profile.budget) <= 2000 else 0
-        candidates.append({"id": str(user.id), "name": user.name, "email": user.email, "course": profile.course or "Not set", "budget": profile.budget, "sleep": profile.sleep or "Not set", "study": profile.study or "Not set", "diet": profile.diet or "Not set", "hobbies": [value.strip() for value in profile.hobbies.split(",") if value.strip()], "compatibility": min(matches, 100), "disagreements": disagreements})
-    candidates.sort(key=lambda item: item["compatibility"], reverse=True)
+    res = search_roommates(db, current_user_id=int(_user["sub"]), limit=20)
+    candidates = [
+        {
+            "id": item["id"],
+            "name": item["name"],
+            "email": "",
+            "course": item["course"],
+            "budget": item["budgetAmount"],
+            "sleep": item["sleep"],
+            "study": item["study"],
+            "diet": item["diet"],
+            "cleanliness": item["cleanliness"],
+            "preferredLocation": item["preferredLocation"],
+            "hobbies": item["hobbies"],
+            "compatibility": item["compatibilityScore"],
+            "sharedInterests": item["sharedInterests"],
+            "reasons": item["reasons"],
+            "disagreements": item["disagreements"],
+        }
+        for item in res["matches"]
+    ]
     return {"candidates": candidates}
 
 
@@ -324,25 +395,88 @@ def roommate_group_result(group: RoommateGroup, db: Session) -> dict:
 
 @router.get("/mess/menu")
 def mess_menu(db: Session = Depends(get_db)):
+    owner_plans = db.query(MessPlan).filter(MessPlan.is_active).order_by(MessPlan.id.asc()).all()
     menu = [
-        {"meal": "Breakfast", "menu": "Masala dosa, idli, fruit", "time": "7:30–9:30 AM", "state": "Available", "price": 90, "rating": 4.6, "image": "https://images.unsplash.com/photo-1630383249896-424e482df921?w=900"},
-        {"meal": "Lunch", "menu": "Rajma, jeera rice, roti, salad", "time": "12:30–2:30 PM", "state": "Serving", "price": 120, "rating": 4.8, "image": "https://images.unsplash.com/photo-1547592180-85f173990554?w=900"},
-        {"meal": "Dinner", "menu": "Paneer masala, dal, rice, roti", "time": "7:30–9:30 PM", "state": "Upcoming", "price": 140, "rating": 4.7, "image": "https://images.unsplash.com/photo-1547592180-85f173990554?w=900"},
+        {
+            "id": str(plan.id),
+            "name": plan.name,
+            "meal": plan.meal,
+            "menu": plan.menu,
+            "time": plan.time,
+            "state": "Serving" if idx == 1 else "Available",
+            "price": plan.price,
+            "monthlyCost": plan.monthly_cost,
+            "dietType": plan.diet_type,
+            "location": plan.location or plan.area,
+            "area": plan.area,
+            "distanceKm": plan.distance_km,
+            "mealOptions": split_pipe_or_comma(plan.meal_options),
+            "rating": plan.rating,
+            "image": plan.image_url,
+        }
+        for idx, plan in enumerate(owner_plans)
     ]
-    owner_plans = db.query(MessPlan).order_by(MessPlan.id.desc()).all()
-    menu.extend({"id": str(plan.id), "meal": plan.meal, "menu": plan.menu, "time": plan.time, "state": "Available", "price": plan.price, "rating": 4.5, "image": plan.image_url} for plan in owner_plans)
-    return {"menu": menu, "subscriptions": [{"mess": "North Campus Mess", "plan": "November", "state": "Approved"}]}
+    return {"menu": menu, "subscriptions": [{"mess": menu[0]["name"] if menu else "Campus Mess", "plan": "Monthly", "state": "Approved"}]}
+
+
+@router.get("/mess/search")
+def mess_search(
+    location: str | None = None,
+    max_cost: float | None = None,
+    diet: str | None = None,
+    meal: str | None = None,
+    max_distance_km: float | None = None,
+    db: Session = Depends(get_db),
+):
+    return search_mess(
+        db,
+        location=location,
+        max_budget=max_cost,
+        diet=diet,
+        meal_options=split_pipe_or_comma(meal) if meal else None,
+        max_distance_km=max_distance_km,
+        limit=20,
+    )
 
 
 @router.post("/mess/plans", status_code=201)
 def create_mess_plan(body: MessPlanCreateRequest, _user: dict = Depends(require_user), db: Session = Depends(get_db)):
     if _user["role"] not in {"mess_owner", "admin"}:
         raise HTTPException(status_code=403, detail="Only mess owners can publish meal plans")
-    plan = MessPlan(owner_id=int(_user["sub"]), name=body.name, meal=body.meal, menu=body.menu, time=body.time, price=body.price, image_url=body.imageUrl)
+    plan = MessPlan(
+        owner_id=int(_user["sub"]),
+        name=body.name.strip(),
+        meal=body.meal.strip(),
+        menu=body.menu.strip(),
+        time=body.time.strip(),
+        price=body.price,
+        image_url=body.imageUrl,
+        area=body.area.strip(),
+        location=(body.location or body.area).strip(),
+        city=(body.city or body.area).strip(),
+        diet_type=body.dietType.strip(),
+        monthly_cost=body.monthlyCost or round(body.price * 30, 2),
+        meal_options="|".join(m.strip() for m in body.mealOptions if m.strip()),
+        distance_km=body.distanceKm,
+        is_active=True,
+    )
     db.add(plan)
     db.commit()
     db.refresh(plan)
-    return {"plan": {"id": str(plan.id), "name": plan.name, "meal": plan.meal, "menu": plan.menu, "time": plan.time, "price": plan.price, "image": plan.image_url}}
+    return {
+        "plan": {
+            "id": str(plan.id),
+            "name": plan.name,
+            "meal": plan.meal,
+            "menu": plan.menu,
+            "time": plan.time,
+            "price": plan.price,
+            "monthlyCost": plan.monthly_cost,
+            "dietType": plan.diet_type,
+            "location": plan.location,
+            "image": plan.image_url,
+        }
+    }
 
 
 @router.post("/marketplace/listings", status_code=201)
@@ -612,24 +746,14 @@ def checkout(body: PaymentRequest, _user: dict = Depends(require_user), db: Sess
 
 @router.post("/ai/chat")
 async def ai_chat(body: AIChatRequest, _user: dict = Depends(require_user), db: Session = Depends(get_db)):
-    message = body.message.lower()
-    if any(word in message for word in ("room", "hostel", "lowest", "cheapest", "budget")):
-        rooms = db.query(Hostel).filter(Hostel.verified == True).order_by(Hostel.rent.asc(), Hostel.rating.desc()).all()
-        if rooms:
-            lowest = rooms[0]
-            amenities = lowest.amenities or "basic amenities"
-            reply = f"Lowest-price match: {lowest.name} in {lowest.area} is ₹{int(lowest.rent):,}/month with {amenities.replace('|', ', ')}. I included its rating of {lowest.rating:.1f}/5; open Find Rooms to inspect availability and book."
-        else:
-            reply = "No rooms are available yet. Add a room or ask me to search again after listings are published."
-    elif any(word in message for word in ("roommate", "match")):
-        reply = "Search roommates by course, maximum budget, and preference. Your strongest compatibility signals are schedule, cleanliness, and lifestyle."
-    elif any(word in message for word in ("mess", "meal", "dinner")):
-        reply = "Tonight's dinner is in the mess menu. Choose Pay & renew to subscribe for the month."
-    elif any(word in message for word in ("payment", "pay", "checkout", "order", "product")):
-        reply = "Add essentials to your cart or open a room detail page to book and pay securely via Razorpay checkout."
-    else:
-        reply = "I can help with rooms, roommates, mess plans, marketplace products, and payments. Tell me what you are looking for."
-    return {"reply": reply}
+    return await run_ai_chat(
+        db,
+        user_id=int(_user["sub"]),
+        message=body.message,
+        conversation_id=body.conversationId,
+        reset=body.reset,
+        active_location=body.activeLocation,
+    )
 
 
 @router.post("/reports", status_code=201)

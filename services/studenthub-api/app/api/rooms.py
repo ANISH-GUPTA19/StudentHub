@@ -76,6 +76,12 @@ def _serialize_hostel(hostel: Hostel, include_details: bool = True) -> dict:
         "name": hostel.name,
         "area": hostel.area,
         "location": hostel.location or hostel.area,
+        "city": hostel.city or hostel.area,
+        "campusLandmark": hostel.campus_landmark or hostel.area,
+        "distanceKm": hostel.distance_km,
+        "safetyScore": hostel.safety_score,
+        "safetyFeatures": [item.strip() for item in (hostel.safety_features or "").split("|") if item.strip()],
+        "transportCost": hostel.transport_cost,
         "address": hostel.address or f"{hostel.name}, {hostel.area}",
         "contactName": hostel.contact_name,
         "contactPhone": hostel.contact_phone,
@@ -162,11 +168,24 @@ def list_hostels(
     query = db.query(Hostel)
     if search:
         term = f"%{search.strip()}%"
-        query = query.filter(Hostel.name.ilike(term) | Hostel.area.ilike(term) | Hostel.location.ilike(term) | Hostel.address.ilike(term))
+        query = query.filter(
+            Hostel.name.ilike(term)
+            | Hostel.area.ilike(term)
+            | Hostel.location.ilike(term)
+            | Hostel.city.ilike(term)
+            | Hostel.campus_landmark.ilike(term)
+            | Hostel.address.ilike(term)
+        )
     if area:
         query = query.filter(Hostel.area.ilike(f"%{area.strip()}%"))
     if location:
-        query = query.filter(Hostel.location.ilike(f"%{location.strip()}%") | Hostel.area.ilike(f"%{location.strip()}%"))
+        loc_term = f"%{location.strip()}%"
+        query = query.filter(
+            Hostel.location.ilike(loc_term)
+            | Hostel.area.ilike(loc_term)
+            | Hostel.city.ilike(loc_term)
+            | Hostel.campus_landmark.ilike(loc_term)
+        )
     if min_rent is not None:
         query = query.filter(Hostel.rent >= min_rent)
     if max_rent is not None:

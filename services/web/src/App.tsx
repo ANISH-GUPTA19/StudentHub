@@ -36,6 +36,7 @@ import {
 import QRCode from 'qrcode'
 import { LiveCampusWidget } from './LiveCampusWidget'
 import { api } from './api'
+import { AIChatWidget } from './components/AIChatWidget'
 import { AppHeader } from './components/AppHeader'
 import { LocationModal } from './components/LocationModal'
 import { MarketplaceView } from './components/MarketplaceView'
@@ -391,7 +392,7 @@ function AppShell() {
       </div>
 
       <StudentSafetyFooter navigate={handleNavigate} />
-      <AIChatWidget />
+      <AIChatWidget onNavigate={handleNavigate} />
     </div>
   )
 }
@@ -557,6 +558,12 @@ function Dashboard({
   const [meals, setMeals] = useState<Meal[]>([])
   const [listings, setListings] = useState<Listing[]>([])
   const [combinations, setCombinations] = useState<LivingCombination[]>([])
+  const [comboAlternatives, setComboAlternatives] = useState<LivingCombination[]>([])
+  const [comboExplanation, setComboExplanation] = useState('')
+  const [comboLocation, setComboLocation] = useState('')
+  const [comboPriority, setComboPriority] = useState('balanced')
+  const [comboDiet, setComboDiet] = useState('')
+  const [comboHobbies, setComboHobbies] = useState('')
   const [payments, setPayments] = useState<PaymentRecord[]>([])
   const [bookings, setBookings] = useState<RoomBooking[]>([])
   const [orders, setOrders] = useState<ProductOrder[]>([])
@@ -600,7 +607,13 @@ function Dashboard({
       api.listRoommates(),
       api.getMessMenu(),
       api.listProducts(),
-      api.getCombinations(monthlyBudget ? Number(monthlyBudget) : undefined),
+      api.getCombinations({
+        maxMonthlyCost: monthlyBudget ? Number(monthlyBudget) : undefined,
+        location: comboLocation.trim() || undefined,
+        priority: comboPriority !== 'balanced' ? comboPriority : undefined,
+        diet: comboDiet || undefined,
+        hobbies: comboHobbies.trim() || undefined,
+      }),
       api.listPayments(),
       api.listMyRoomBookings(),
       api.listOrders(),
@@ -610,14 +623,18 @@ function Dashboard({
       if (roommateResult.status === 'fulfilled') setRoommates(roommateResult.value)
       if (mealResult.status === 'fulfilled') setMeals(mealResult.value)
       if (listingResult.status === 'fulfilled') setListings(listingResult.value)
-      if (combinationResult.status === 'fulfilled') setCombinations(combinationResult.value.combinations)
+      if (combinationResult.status === 'fulfilled') {
+        setCombinations(combinationResult.value.combinations)
+        setComboAlternatives(combinationResult.value.alternatives ?? [])
+        setComboExplanation(combinationResult.value.explanation ?? '')
+      }
       if (paymentResult.status === 'fulfilled') setPayments(paymentResult.value)
       if (bookingResult.status === 'fulfilled') setBookings([...demoBookings, ...bookingResult.value])
       else setBookings(demoBookings)
       if (orderResult.status === 'fulfilled') setOrders(orderResult.value)
       if (results.slice(0, 5).every((result) => result.status === 'rejected')) setError(true)
     })
-  }, [monthlyBudget])
+  }, [monthlyBudget, comboLocation, comboPriority, comboDiet, comboHobbies])
 
   useEffect(() => {
     load()
@@ -950,8 +967,30 @@ function Dashboard({
         <div className="section-heading">
           <div><span className="eyebrow">Recommended StudentHub package</span><h2>Best complete living combination</h2></div>
           <div className="budget-picker">
-            <Field label="Monthly living budget (₹)">
+            <Field label="Monthly budget (₹)">
               <Input type="number" value={monthlyBudget} onChange={(_, data) => setMonthlyBudget(data.value)} placeholder="15000" />
+            </Field>
+            <Field label="City / Area">
+              <Input value={comboLocation} onChange={(_, data) => setComboLocation(data.value)} placeholder="All cities (e.g. Kanpur)" />
+            </Field>
+            <Field label="Priority">
+              <select className="native-select" value={comboPriority} onChange={(e) => setComboPriority(e.target.value)}>
+                <option value="balanced">Balanced (Default)</option>
+                <option value="affordability">Cheapest / Affordability</option>
+                <option value="safety">Safety First</option>
+                <option value="location">Close to Campus</option>
+                <option value="compatibility">Roommate Hobbies</option>
+              </select>
+            </Field>
+            <Field label="Diet">
+              <select className="native-select" value={comboDiet} onChange={(e) => setComboDiet(e.target.value)}>
+                <option value="">Any diet</option>
+                <option value="Vegetarian">Vegetarian</option>
+                <option value="Non-Vegetarian">Non-Vegetarian</option>
+              </select>
+            </Field>
+            <Field label="Hobbies">
+              <Input value={comboHobbies} onChange={(_, data) => setComboHobbies(data.value)} placeholder="e.g. Cricket, Coding" />
             </Field>
             <Button appearance="primary" onClick={load}>Recalculate</Button>
           </div>
@@ -961,12 +1000,26 @@ function Dashboard({
             <div className="decision-card__main">
               <Badge appearance="tint" color="success">Decision score {combinations[0].decisionScore}/100</Badge>
               <h3>{combinations[0].room.name} + {combinations[0].roommate.name} + {combinations[0].mess.name}</h3>
-              <p>{combinations[0].room.area} · Roommate match {combinations[0].roommate.match}% · Safety {combinations[0].safetyScore}/100</p>
+              <p>
+                {combinations[0].room.area}
+                {combinations[0].room.distanceKm !== undefined ? ` (${combinations[0].room.distanceKm.toFixed(1)} km)` : ''}
+                {' '}· Roommate match {combinations[0].roommate.match}% · Safety {combinations[0].safetyScore}/100
+              </p>
               <div className="freshness-row">
                 <Badge>{combinations[0].availability}</Badge>
-                <Badge>{combinations[0].freshness}</Badge>
+                <Badge>{combinations[0].mess.dietType ?? 'Mess Plan'}</Badge>
                 <Badge>{combinations[0].room.verified ? 'Verified housing' : 'Not verified'}</Badge>
+                {combinations[0].remainingBudget !== null && combinations[0].remainingBudget !== undefined && (
+                  <Badge appearance="tint" color={combinations[0].remainingBudget >= 0 ? 'success' : 'warning'}>
+                    Remaining: ₹{combinations[0].remainingBudget.toLocaleString('en-IN')}
+                  </Badge>
+                )}
               </div>
+              {combinations[0].whySelected && combinations[0].whySelected.length > 0 && (
+                <ul className="ai-card__reasons">
+                  {combinations[0].whySelected.map((reason, idx) => <li key={idx}>{reason}</li>)}
+                </ul>
+              )}
             </div>
             <div className="cost-breakdown">
               <strong>₹{combinations[0].monthlyCost.total.toLocaleString('en-IN')} / month</strong>
@@ -986,9 +1039,15 @@ function Dashboard({
         ) : (
           <Card className="decision-card">
             <div className="decision-card__main">
-              <Badge appearance="tint" color="warning">Budget too low</Badge>
+              <Badge appearance="tint" color="warning">No exact package within budget</Badge>
               <h3>No package fits ₹{monthlyBudget ? Number(monthlyBudget).toLocaleString('en-IN') : '0'} per month</h3>
-              <p>Try ₹14,000 or more, or recalculate after listings are updated.</p>
+              <p>{comboExplanation || 'Try increasing your monthly budget or clearing city/diet filters.'}</p>
+              {comboAlternatives[0] && (
+                <p>
+                  Closest option: <strong>{comboAlternatives[0].room.name} + {comboAlternatives[0].mess.name}</strong> at{' '}
+                  <strong>₹{comboAlternatives[0].monthlyCost.total.toLocaleString('en-IN')}/mo</strong>.
+                </p>
+              )}
             </div>
           </Card>
         )}
@@ -1488,7 +1547,11 @@ function RoommatesPage() {
                   {(match.preferences && match.preferences.length > 0 ? match.preferences : ['Open to preferences']).map((pref) => (
                     <span className="amenity-chip" key={`${match.id}-${pref}`}>{pref}</span>
                   ))}
+                  {(match.hobbies ?? []).map((h) => (
+                    <span className="amenity-chip" key={`${match.id}-hobby-${h}`}>{h}</span>
+                  ))}
                 </div>
+                {match.explanation && <p className="ai-card__sub">{match.explanation}</p>}
                 <div className="roommate-card__footer">
                   <Button
                     appearance="primary"
@@ -1874,71 +1937,6 @@ function StudentSafetyFooter({ navigate }: { navigate: (path: string) => void })
         <span>For emergencies, call 112 or contact local authorities.</span>
       </div>
     </footer>
-  )
-}
-
-function AIChatWidget() {
-  const [open, setOpen] = useState(false)
-  const [message, setMessage] = useState('')
-  const [messages, setMessages] = useState<{ role: 'user' | 'bot'; text: string }[]>([
-    { role: 'bot', text: 'Tell me your room budget, preferred area, safety needs, sleep schedule, study style, diet, or hobbies.' },
-  ])
-
-  useEffect(() => {
-    const openAssistant = (event: Event) => {
-      setOpen(true)
-      const prompt = (event as CustomEvent<string>).detail
-      if (prompt) {
-        setMessage(prompt)
-        void api
-          .aiChat(prompt)
-          .then((reply) => setMessages((current) => [...current, { role: 'user', text: prompt }, { role: 'bot', text: reply }]))
-          .catch(() => setMessages((current) => [...current, { role: 'bot', text: 'The assistant is temporarily unavailable.' }]))
-      }
-    }
-    window.addEventListener('studenthub-ai-open', openAssistant)
-    return () => window.removeEventListener('studenthub-ai-open', openAssistant)
-  }, [])
-
-  const send = async () => {
-    const text = message.trim()
-    if (!text) return
-    setMessage('')
-    setMessages((current) => [...current, { role: 'user', text }])
-    try {
-      const reply = await api.aiChat(text)
-      setMessages((current) => [...current, { role: 'bot', text: reply }])
-    } catch {
-      setMessages((current) => [...current, { role: 'bot', text: 'The assistant is temporarily unavailable.' }])
-    }
-  }
-
-  return (
-    <div className="ai-bot">
-      <button className="ai-bot__toggle" onClick={() => setOpen((value) => !value)} aria-label="Open AI assistant">
-        <span>AI</span><small>Ask</small>
-      </button>
-      {open && (
-        <Card className="ai-bot__panel">
-          <div className="ai-bot__header">
-            <div><span className="ai-bot__status"></span><strong>StudentHub AI</strong><small>Campus assistant</small></div>
-            <Button appearance="subtle" onClick={() => setOpen(false)}>Close</Button>
-          </div>
-          <div className="ai-bot__prompts">
-            <button type="button" onClick={() => setMessage('Find an affordable room near my campus')}>Affordable room</button>
-            <button type="button" onClick={() => setMessage('Find a compatible roommate')}>Find roommate</button>
-            <button type="button" onClick={() => setMessage('Compare mess plans')}>Compare mess</button>
-          </div>
-          <div className="ai-bot__messages">
-            {messages.map((item, index) => <div key={index} className={`bubble ${item.role === 'bot' ? 'incoming' : 'outgoing'}`}>{item.text}</div>)}
-          </div>
-          <div className="ai-bot__input">
-            <Input value={message} onChange={(_, data) => setMessage(data.value)} onKeyDown={(event) => { if (event.key === 'Enter') void send() }} placeholder="Ask about rooms, mess or safety" />
-            <Button appearance="primary" onClick={send}>Send</Button>
-          </div>
-        </Card>
-      )}
-    </div>
   )
 }
 

@@ -1,6 +1,7 @@
 import type { ApiClient, CreateAccountRequest, LoginRequest } from './types'
 import type {
   AdminStats,
+  AIChatResponse,
   Cart,
   Conversation,
   Hostel,
@@ -344,9 +345,9 @@ export const liveClient: ApiClient = {
     return result.product
   },
 
-  async aiChat(message) {
-    const result = await request<{ reply: string }>('/api/ai/chat', { method: 'POST', body: JSON.stringify({ message }) })
-    return result.reply
+  async aiChat(input) {
+    const payload = typeof input === 'string' ? { message: input } : input
+    return request<AIChatResponse>('/api/ai/chat', { method: 'POST', body: JSON.stringify(payload) })
   },
 
   async compareRooms(ids) {
@@ -376,6 +377,8 @@ export const liveClient: ApiClient = {
     if (filters?.study) params.set('study', filters.study)
     if (filters?.diet) params.set('diet', filters.diet)
     if (filters?.hobby) params.set('hobby', filters.hobby)
+    if (filters?.cleanliness) params.set('cleanliness', filters.cleanliness)
+    if (filters?.location) params.set('location', filters.location)
     const query = params.toString()
     const result = await request<{ matches: Roommate[] }>(`/api/roommates/matches${query ? `?${query}` : ''}`)
     return result.matches
@@ -426,9 +429,27 @@ export const liveClient: ApiClient = {
     return result.conversations
   },
 
-  async getCombinations(maxMonthlyCost) {
-    const query = maxMonthlyCost ? `?max_monthly_cost=${maxMonthlyCost}` : ''
-    return request<{ combinations: LivingCombination[]; status: Record<string, string> }>(`/api/decision/combinations${query}`)
+  async getCombinations(input) {
+    const opts = typeof input === 'number' ? { maxMonthlyCost: input } : input ?? {}
+    const params = new URLSearchParams()
+    if (opts.maxMonthlyCost !== undefined && opts.maxMonthlyCost > 0) params.set('max_monthly_cost', String(opts.maxMonthlyCost))
+    if (opts.strictBudget !== undefined) params.set('strict_budget', String(opts.strictBudget))
+    if (opts.location) params.set('location', opts.location)
+    if (opts.priority) params.set('priority', opts.priority)
+    if (opts.diet) params.set('diet', opts.diet)
+    if (opts.hobbies) params.set('hobbies', opts.hobbies)
+    if (opts.sleep) params.set('sleep', opts.sleep)
+    if (opts.study) params.set('study', opts.study)
+    if (opts.amenities) params.set('amenities', opts.amenities)
+    if (opts.roomType) params.set('room_type', opts.roomType)
+    const query = params.toString()
+    return request<{
+      combinations: LivingCombination[]
+      alternatives?: LivingCombination[]
+      weightsUsed?: Record<string, number>
+      explanation?: string
+      status: Record<string, string>
+    }>(`/api/decision/combinations${query ? `?${query}` : ''}`)
   },
 
   async listFeedback(category) {

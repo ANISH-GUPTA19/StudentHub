@@ -138,6 +138,13 @@ class MessPlanCreateRequest(BaseModel):
     time: str = Field(min_length=2, max_length=64)
     price: float = Field(gt=0)
     imageUrl: str | None = None
+    area: str = Field(default="North Campus", max_length=160)
+    location: str = Field(default="", max_length=160)
+    city: str = Field(default="", max_length=120)
+    dietType: str = Field(default="Vegetarian", max_length=32)
+    monthlyCost: float | None = Field(default=None, gt=0)
+    mealOptions: list[str] = Field(default_factory=lambda: ["Breakfast", "Lunch", "Dinner"])
+    distanceKm: float = Field(default=0.8, ge=0, le=50)
 
 
 class MarketplaceListingCreateRequest(BaseModel):
@@ -257,6 +264,9 @@ class AdminUserRoleUpdateRequest(BaseModel):
 
 class AIChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
+    conversationId: str = Field(default="default", min_length=1, max_length=64)
+    reset: bool = False
+    activeLocation: str | None = Field(default=None, max_length=160)
 
 
 class FeedbackRequest(BaseModel):
@@ -278,6 +288,10 @@ class RoommateProfileRequest(BaseModel):
     study: str = ""
     diet: str = ""
     hobbies: str = ""
+    cleanliness: str = "Clean"
+    lifestyle: str = ""
+    preferredLocation: str = ""
+    bio: str = ""
 
 
 class RoommateGroupRequest(BaseModel):

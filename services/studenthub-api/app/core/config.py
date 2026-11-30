@@ -8,6 +8,10 @@ class AppConfig:
     database_url: str
     storage_connection_string: str | None
     azure_openai_endpoint: str | None
+    azure_openai_api_key: str | None
+    azure_openai_deployment: str | None
+    openai_api_key: str | None
+    openai_model: str
     auth_secret: str
     cors_origins: list[str]
     upi_merchant_vpa: str | None
@@ -48,6 +52,10 @@ def load_config() -> AppConfig:
         database_url=database_url,
         storage_connection_string=storage_connection_string,
         azure_openai_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT") or None,
+        azure_openai_api_key=os.getenv("AZURE_OPENAI_API_KEY") or None,
+        azure_openai_deployment=os.getenv("AZURE_OPENAI_DEPLOYMENT") or None,
+        openai_api_key=os.getenv("OPENAI_API_KEY") or None,
+        openai_model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
         auth_secret=auth_secret or "studenthub-development-secret",
         cors_origins=cors_origins,
         upi_merchant_vpa=os.getenv("UPI_MERCHANT_VPA") or None,
