@@ -1,0 +1,25 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm --prefix services/web install && npm --prefix services/web run build",
+  "outputDirectory": "services/web/dist",
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 60,
+      "excludeFiles": "{.venv/**,services/studenthub-api/.venv/**,services/studenthub-api/tests/**,services/studenthub-api/uploads/**,services/web/**,.azurite/**,.git/**,.azure/**,.copilot-azure/**,.github/**,api-test-collections/**}"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/uploads/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/((?!api/|uploads/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

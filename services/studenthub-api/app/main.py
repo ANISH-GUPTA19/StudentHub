@@ -7,28 +7,43 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
+from sqlalchemy import inspect
 
 from app.api.marketplace import marketplace_router
 from app.api.notifications_admin import notifications_admin_router
 from app.api.payments import payments_router
 from app.api.rooms import rooms_router
 from app.api.routes import router
-from app.core.config import load_config
-from app.core.database import SessionLocal, engine
+from app.core.config import get_upload_dir, load_config
+from app.core.database import Base, SessionLocal, engine
 from app.services.seed import ensure_seed_data
+
+_db_initialized = False
+
+
+def ensure_database_ready() -> None:
+    global _db_initialized
+    if _db_initialized:
+        return
+    with engine.connect() as connection:
+        connection.exec_driver_sql("SELECT 1")
+    if not inspect(engine).has_table("hostels"):
+        Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        ensure_seed_data(db)
+    _db_initialized = True
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    with engine.connect() as connection:
-        connection.exec_driver_sql("SELECT 1")
-    with SessionLocal() as db:
-        ensure_seed_data(db)
+    if not _app.dependency_overrides:
+        ensure_database_ready()
     yield
 
 
 config = load_config()
-os.makedirs("uploads", exist_ok=True)
+upload_dir = get_upload_dir()
+os.makedirs(upload_dir, exist_ok=True)
 
 app = FastAPI(title="StudentHub API", version="1.1.0", lifespan=lifespan)
 app.add_middleware(
@@ -43,7 +58,14 @@ app.include_router(marketplace_router)
 app.include_router(rooms_router)
 app.include_router(payments_router)
 app.include_router(notifications_admin_router)
-app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+app.mount("/uploads", StaticFiles(directory=upload_dir), name="uploads")
+
+
+@app.middleware("http")
+async def cold_start_db_guard(request: Request, call_next):
+    if not _db_initialized and not app.dependency_overrides and request.url.path.startswith("/api"):
+        ensure_database_ready()
+    return await call_next(request)
 
 
 @app.exception_handler(RequestValidationError)

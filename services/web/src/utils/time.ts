@@ -41,7 +41,12 @@ export function getLocalTimeZoneName(): string {
 export function resolveImageUrl(url?: string | null, fallback = ''): string {
   if (!url) return fallback || LOCAL_ASSET_FALLBACK
   if (url.startsWith('/uploads/')) {
-    return `${window.location.protocol}//${window.location.hostname}:8000${url}`
+    const base = import.meta.env.VITE_API_BASE_URL ?? ''
+    if (base) return `${base.replace(/\/$/, '')}${url}`
+    if (typeof window !== 'undefined' && window.location.port === '5173') {
+      return `${window.location.protocol}//${window.location.hostname}:8000${url}`
+    }
+    return url
   }
   return url
 }

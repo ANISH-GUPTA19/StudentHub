@@ -1,0 +1,17 @@
+.venv/
+services/studenthub-api/.venv/
+services/studenthub-api/.pytest_cache/
+services/studenthub-api/tests/
+services/studenthub-api/uploads/
+services/web/node_modules/
+services/web/dist/
+.azurite/
+.azure/
+.copilot-azure/
+.github/
+.vscode/
+api-test-collections/
+__pycache__/
+*.pyc
+.env
+.env.local

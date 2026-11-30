@@ -6,7 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.auth import create_token, hash_password, optional_user, require_user, verify_password
-from app.core.config import load_config
+from app.core.config import get_upload_dir, load_config
 from app.core.database import get_db
 from app.models.entities import (
     BookingRequest,
@@ -59,7 +59,9 @@ router = APIRouter(prefix="/api")
 def health(db: Session = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
-        return {"status": "healthy", "database": "connected", "storage": "configured"}
+        db_url = load_config().database_url
+        db_mode = "connected (ephemeral sqlite)" if db_url.startswith("sqlite") else "connected"
+        return {"status": "healthy", "database": db_mode, "storage": "configured"}
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
 
@@ -155,7 +157,7 @@ async def upload_image(file: UploadFile = File(...), _user: dict = Depends(requi
     content = await file.read()
     if len(content) > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Image size exceeds the 5 MB limit")
-    upload_dir = os.path.join(os.getcwd(), "uploads")
+    upload_dir = get_upload_dir()
     os.makedirs(upload_dir, exist_ok=True)
     extension = os.path.splitext(file.filename or "image")[1].lower()
     allowed_extensions = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
